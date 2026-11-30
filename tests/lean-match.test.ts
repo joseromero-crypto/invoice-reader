@@ -368,3 +368,34 @@ describe('Zapopan formats (Nov 30)', () => {
     expect(match({ ...doc(['Cantidad'], [row({ description: 'Chilaquiles Cuadro Chico 250g', quantities: ['72'] })]), supplier: 'TOTOFAST GDL' }, items).supplier).toBe('Santiago/Totofast');
   });
 });
+
+describe('caja size proven by the printed pieces total (FEMSA, Nov 30)', () => {
+  const femsa = [
+    item({ id: 'c600', name: 'Refresco Coca Cola Original 600ml', supplier: 'FEMSA', barcodes: ['75007614'], perPurchaseUnit: 24 }),
+    item({ id: 'ades', name: 'Leche de soya sin endulzar Ades 946ml', supplier: 'FEMSA', barcodes: ['7501005102735'], perPurchaseUnit: 12 }),
+    item({ id: 'ciel', name: 'Agua natural Ciel 600ml', supplier: 'FEMSA', barcodes: ['7501055307906'], perPurchaseUnit: 12 }),
+    item({ id: 'pk4', name: 'Refresco Coca Cola 600ml (4-Pack)', supplier: 'FEMSA', barcodes: ['7501055307043'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+  ];
+  const r = (bc: string, description: string, q: string) => row({ codes: [{ header: 'UPC', value: bc }], description, quantities: [q], unit: 'CAJA' });
+  const rows = [r('75007614', 'COCA COLA 600 ML 24 PK', '2'), r('7501005102735', 'ADES SOYA NATURAL S/A 3PK', '1'), r('7501055307906', 'CIEL 600 ML PET NR 12 G', '1'), r('7501055307043', 'COCA-COLA-ORIGINAL-600ML- NR-4PK TD', '5')];
+
+  it('multiplies by the description pack (else the catalog factor) when the sum proves it', () => {
+    // 2×24 + 1×3 + 1×12 (catalog) + 5×4 = 83
+    const m = match(doc(['CANTIDAD'], rows, [{ label: 'Total de piezas', value: '83' }]), femsa);
+    expect(m.totalsOk).toBe(true);
+    expect(m.proposals.map(p => p.quantity)).toEqual([48, 3, 12, 5]);
+    expect(m.proposals.map(p => p.status)).toEqual(['ok', 'review', 'ok', 'review']);
+    expect(m.proposals[1].reasons.join()).toMatch(/cajas de 3.*caja de 12/);
+    expect(m.proposals[3].reasons.join()).toMatch(/paquete de 4: Retool cuenta 5 paquetes/);
+    expect(m.proposals.map(p => p.caseSize)).toEqual([24, 3, 12, 4]);
+  });
+
+  it('keeps asking when the total does not prove it, or nothing prints a pack', () => {
+    const wrong = match(doc(['CANTIDAD'], rows, [{ label: 'Total de piezas', value: '84' }]), femsa);
+    expect(wrong.proposals[0]).toMatchObject({ quantity: 2, status: 'review' });
+    expect(wrong.proposals[0].caseSize).toBeUndefined();
+    // Catalog factors alone (2×24 + 1×12 = 60) never prove anything.
+    const plain = match(doc(['CANTIDAD'], [r('75007614', 'COCA COLA 600 ML', '2'), r('7501055307906', 'CIEL 600 ML', '1')], [{ label: 'Total de piezas', value: '60' }]), femsa);
+    expect(plain.proposals[0]).toMatchObject({ quantity: 2, status: 'review' });
+  });
+});

@@ -36,6 +36,7 @@ export interface Proposal {
   confident: boolean;    // product from an exact Masterview code (barcode, or this supplier's SKU) with nothing disputing it
   quantityOk: boolean;   // quantity resolved by the rules, nothing to check
   gap: string | null;    // why Masterview couldn't answer this row by itself; null = exact match. For the report to commercial.
+  caseSize?: number;     // pieces per billed caja, proven by the invoice's pieces total (casesProof); the Review screen reuses it
 }
 
 export interface MatchResult {
@@ -183,10 +184,10 @@ function handwritten(row: TranscribedRow, printed: (number | null)[]): { vals: (
   return { vals: printed.map((v, i) => i === known[0] ? before + delta : v), note: `corregido a mano: impreso ${before}, marca ${row.handDelta}` };
 }
 
-export function quantity(row: TranscribedRow, cols: string[], item: CatalogItem | null, ignoreHand = false): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
+export function quantity(row: TranscribedRow, cols: string[], item: CatalogItem | null, ignoreHand = false, caseSize?: number | null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
   const printed = cols.map((_, i) => num(row.quantities?.[i]));
   const hand = ignoreHand ? null : handwritten(row, printed);
-  const q = fromColumns(row, cols, hand?.vals ?? printed, item, factorProven(cols, printed, item) || packPrinted(row, item));
+  const q = fromColumns(row, cols, hand?.vals ?? printed, item, factorProven(cols, printed, item) || packPrinted(row, item), caseSize ?? null);
   // A hand-corrected quantity is always read by a person, whatever the conversion says.
   return hand ? { ...q, ok: false, note: q.note ? `${hand.note}; ${q.note}` : hand.note } : q;
 }
@@ -198,6 +199,24 @@ function factorProven(cols: string[], printed: (number | null)[], item: CatalogI
 }
 // The row says it is billed by the case (unit "XBX - Caja") and its description starts with the case size, which is
 // the catalog's own factor (Fudsend "12/6.7oz Chobani", Caja × 12): three sources agree, so the cases convert.
+// A pack size printed in the description: FEMSA "COCA COLA 600 ML 24 PK", "CIEL 10 L PET NR 1PK". A count, never a weight.
+export function printedPackSize(description: string | null | undefined): number | null {
+  const m = fold(description ?? '').match(/(?<![\d.,]|\d\s?-\s?)(\d+)\s*-?\s*(?:pack|pk|mpk)\b/); // "NR-4PK" yes, "2-4pk" no
+  return m && +m[1] > 0 ? +m[1] : null;
+}
+// Cajas whose size the invoice proved (casesProof): pieces = cajas × size, then into the Retool unit.
+function byProvenCase(v: number, size: number, item: CatalogItem | null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
+  const pz = v * size, basis = `${v} caja${v === 1 ? '' : 's'} × ${size} = ${pz} piezas (cuadra con el total impreso)`;
+  if (!item) return { q: pz, basis, ok: false, note: basis };
+  const pack = packOf(item.name);
+  if (pack && pack.n > 1) return pz % pack.n === 0
+    ? { q: pz / pack.n, basis: `${basis} = ${pz / pack.n} × ${pack.n}`, ok: true, packs: pack.kind === 'pack' }
+    : { q: pz, basis, ok: false, note: `${pz} piezas no son paquetes completos de ${pack.n}` };
+  const n = /caja/i.test(item.purchaseUnit) ? item.perPurchaseUnit : null;
+  // The total proves the invoice's size; a catalog that disagrees is shown to a person (FEMSA Ades "3PK", catálogo caja de 12).
+  if (n && n > 1 && n !== size) return { q: pz, basis, ok: false, note: `la factura trae cajas de ${size} (cuadra con el total impreso); el catálogo dice caja de ${n}` };
+  return { q: pz, basis, ok: true };
+}
 function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
   const m = (row.description ?? '').match(/^\s*(\d+)\s*\/\s*\d/), n = item?.perPurchaseUnit;
   return !!m && !!n && n > 1 && +m[1] === n && caseUnit(row.unit);
@@ -206,7 +225,7 @@ function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
 // The invoice decides the quantity. Masterview's factor checks it or suggests it, and never multiplies on its own:
 // Unidad de compra is how we buy, which isn't always how the supplier bills (Danone Silk, Caja × 6 but billed by the
 // piece, read as 36 instead of 6 on Nov 25).
-function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null, proven: boolean): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
+function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null, proven: boolean, caseSize: number | null = null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
   const pi = cols.findIndex((h, i) => isPieceHeader(h) && vals[i] != null);
   const ci = cols.findIndex((h, i) => isCaseHeader(h) && vals[i] != null);
   const n = item?.perPurchaseUnit ?? null;
@@ -228,6 +247,7 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
   if (oi < 0) return { q: null, basis: 'sin cantidad legible', ok: false };
   const v = vals[oi]!;
   const inCases = ci >= 0 || caseUnit(row.unit);
+  if (caseSize) return byProvenCase(v, caseSize, item);
   if (!item) return pieceUnit(row.unit) && !inCases
     ? { q: v, basis: `${v} ${row.unit}`, ok: true }
     : { q: null, basis: `${cols[oi] ?? 'cantidad'} ${v} (elige el producto para convertir)`, ok: false };
@@ -325,7 +345,8 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const candidate = (c: CatalogItem, score: number): Candidate => ({ id: c.id, name: c.name, sku: c.sku, score, ...(c.otherCity ? { otherCity: c.otherCity } : {}), ...(c.purchasingOff ? { purchasingOff: true } : {}) });
   const distinct = (items: CatalogItem[]) => items.filter((c, k, a) => a.findIndex(x => x.id === c.id) === k);
 
-  const proposals = rows.map((row, i): Proposal => {
+  const propose = (caseSizes: (number | null)[] | null) => rows.map((row, i): Proposal => {
+    const caseSize = caseSizes?.[i] ?? null, proven = caseSize ? { caseSize } : {};
     const reasons: string[] = [];
     const { barcodes, keys } = codes[i];
     let item: CatalogItem | null = null, matchedBy: Proposal['matchedBy'] = null;
@@ -395,7 +416,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       : found === 'supplierSku' ? 'Clave de otro proveedor en Masterview'
       : away.length ? 'Solo en Masterview de otra ciudad' : 'No está en Masterview';
 
-    const q0 = quantity(row, cols, item, reception);
+    const q0 = quantity(row, cols, item, reception, caseSize);
     if (!q0.ok) reasons.push(q0.note ?? 'confirmar cantidad');
     // N-pack products always carry the safety note: packs vs pieces is the mistake Retool can't catch (Arca 1 caja
     // of 12 MPK confirmed as 12). In captura it sends the row to review; in recepcion it is a note, and the quantity
@@ -411,7 +432,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       const hand = row.handQuantities?.some(v => num(v) != null) || num(row.handDelta) != null;
       if (row.mark === 'cross') reasons.unshift('renglón tachado en hoja de recepción: se leyó como impreso');
       else if (row.mark !== 'none' || hand || clean(row.note)) reasons.push('marca a mano en hoja de recepción');
-      return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status: confident && quantityOk ? 'ok' : 'review', reasons, gap, confident, quantityOk };
+      return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status: confident && quantityOk ? 'ok' : 'review', reasons, gap, confident, quantityOk, ...proven };
     }
     const ticked = marks.unmarked || marks.neutral.has(markKind(row) ?? '');
     if (marks.allCrossed) { status = 'review'; reasons.unshift('todos los renglones vienen tachados: confirma qué llegó'); }
@@ -421,8 +442,28 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       if (row.mark === 'other' && !marks.neutral.has(markKind(row) ?? '') && !/^(corregido|marca) a mano/.test(q.note ?? '')) reasons.push(`marca a mano: ${row.note ?? 'no clara'}`);
       status = reasons.length ? 'review' : 'ok';
     }
-    return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status, reasons, gap, confident, quantityOk };
+    return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status, reasons, gap, confident, quantityOk, ...proven };
   });
+  // FEMSA bills cajas with the pack in the description ("COCA COLA 600 ML 24 PK", CANTIDAD 1) and prints only a pieces
+  // total. When Σ cajas × (the description's pack, else the catalog's caja factor) equals that total and the plain sum
+  // doesn't, the invoice itself proves every row's caja size (Propimex XHC3467517, Nov 30: 190 cajas = "Total de piezas
+  // 1,116"). At least one row must print its pack, so the catalog's factor alone never proves anything.
+  const first = propose(null);
+  const casesProof = (() => {
+    if (cols.length !== 1 || isPieceHeader(cols[0])) return null;
+    const printed = rows.map(r => num(r.quantities?.[0]) ?? 0), plain = printed.reduce((a, x) => a + x, 0);
+    const own = rows.map(r => printedPackSize(r.description));
+    if (!own.some(n => n != null && n > 1)) return null;
+    const sizes = rows.map((r, i) => {
+      const it = first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
+      return own[i] ?? (n && n > 0 ? n : 1);
+    });
+    if (rows.some((r, i) => sizes[i] > 1 && pieceUnit(r.unit))) return null;
+    const pieces = printed.reduce((a, x, i) => a + x * sizes[i], 0);
+    const total = (t.printedTotals ?? []).find(x => /PIEZ|PZA/i.test(x.label) && !/CAJ/i.test(x.label) && num(x.value) === pieces);
+    return total && pieces !== plain ? { sizes, total } : null;
+  })();
+  const proposals = casesProof ? propose(casesProof.sizes) : first;
   // Free sanity check: printed quantity totals vs the sum of each quantity column.
   const warnings: string[] = [];
   let totalsOk: boolean | null = null;
@@ -435,6 +476,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const near = (a: number, b: number) => Math.abs(a - b) < 1e-6;
   for (const t0 of t.printedTotals ?? []) {
     const v = num(t0.value); if (v == null || /KILO|\bKG|PESO|LITRO|IMPORTE|\$/i.test(t0.label)) continue;
+    if (t0 === casesProof?.total) { totalsOk = totalsOk ?? true; continue; }
     const photo = onPhoto(t0.label), ownRows = photo == null ? [] : rows.filter(r => r.photo === photo);
     if (/RENGL|PARTIDAS|LINEAS/i.test(t0.label)) {
       if (v !== rows.length && !(photo != null && v === ownRows.length)) { totalsOk = false; warnings.push(`La factura dice ${v} renglones y se leyeron ${rows.length}.`); } else totalsOk = totalsOk ?? true;
