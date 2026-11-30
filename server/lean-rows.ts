@@ -2,7 +2,7 @@ import {randomUUID} from 'node:crypto';
 import type {Product,Row} from '../shared/domain.ts';
 import {mappingSupplier,rowCodes,type MatchResult} from '../lean/match.ts';
 import type {Transcription} from '../lean/transcribe.ts';
-const matchedLabel={barcode:'Código de barras del catálogo',supplierSku:'Clave de proveedor del catálogo',mapping:'Mapeo confirmado anteriormente'} as const;
+const matchedLabel={barcode:'Código de barras del catálogo',supplierSku:'Clave de proveedor del catálogo',caliiSku:'SKU Calii impreso en la factura',mapping:'Mapeo confirmado anteriormente'} as const;
 // One invoice_rows payload per proposal: review = the proposal in the Row shape the
 // confirm/export functions already use; raw = the transcribed row (raw_source).
 export function leanRows(t:Transcription,result:MatchResult,products:Product[]){

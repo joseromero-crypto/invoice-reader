@@ -332,6 +332,22 @@ describe('Zapopan formats (Nov 30)', () => {
     expect(r.status).toBe('ok');
     expect(rowCodes(r.row).keys).toEqual(['CC17003']);
   });
+  it('a printed SKU Calii names the product (Sabropollo "COD:ROC211")', () => {
+    const pz = { purchaseUnit: 'Pieza', perPurchaseUnit: 1, supplier: 'Sabropollo' };
+    const items = [item({ id: 'pech', sku: 'ROC211', name: 'Pechuga de pollo sin hueso Sabropollo 768g', supplierSku: '1010', ...pz }), item({ id: 'mil', sku: 'HLA253', name: 'Milanesa de pollo Sabropollo 720g', supplierSku: '1015', ...pz })];
+    const t = doc(['PZA'], [row({ codes: [{ header: 'PRODUCTO', value: '1F4004DA' }, { header: 'COD', value: 'ROC211' }], description: 'PECHUGA DESH S/GRA C', quantities: ['14'] }), row({ codes: [{ header: 'PRODUCTO', value: '1F4014DA' }], description: 'PECHUGA APLANADA GDE HLA253', quantities: ['12'] })]);
+    const [a, b] = match(t, items).proposals;
+    expect([a.item?.id, a.matchedBy, a.status]).toEqual(['pech', 'caliiSku', 'ok']);
+    expect([b.item?.id, b.status]).toEqual(['mil', 'ok']);
+    // A supplier code that says otherwise wins, and a person checks it.
+    const c = match(doc(['PZA'], [row({ codes: [{ header: 'CLAVE', value: '1015' }, { header: 'COD', value: 'ROC211' }], quantities: ['1'] })]), items).proposals[0];
+    expect([c.item?.id, c.status]).toEqual(['mil', 'review']);
+  });
+  it('a cell with several codes tries each one; "LEES 540" stays one code', () => {
+    expect(rowCodes(row({ codes: [{ header: 'CODIGO', value: '50112000 CC17003' }] })).keys).toContain('CC17003');
+    expect(rowCodes(row({ codes: [{ header: 'CLAVE', value: 'A12/B34' }] })).keys).toEqual(['A12B34', 'A12', 'B34']);
+    expect(rowCodes(row({ codes: [{ header: 'CLAVE', value: 'LEES 540' }] })).keys).toEqual(['LEES540']);
+  });
   it('a CAJAS total on a table with no cajas column is not compared', () => {
     const t = doc(['CANTIDAD'], [row({ quantities: ['1.00'] }), row({ quantities: ['33.00'] })]);
     t.printedTotals = [{ label: 'TOTAL DE PIEZAS', value: '34.00' }, { label: 'TOTAL DE CAJAS', value: '0.58 Cajas' }];

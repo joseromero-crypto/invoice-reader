@@ -27,7 +27,7 @@ export interface Candidate { id: string; name: string; sku: string; score: numbe
 export interface Proposal {
   row: TranscribedRow;
   item: CatalogItem | null;
-  matchedBy: 'barcode' | 'supplierSku' | 'mapping' | null;
+  matchedBy: 'barcode' | 'supplierSku' | 'caliiSku' | 'mapping' | null;
   candidates: Candidate[];
   quantity: number | null;
   quantityBasis: string;
@@ -82,12 +82,20 @@ const isFiscal = (h: string, v: string) =>
   /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD(?!UCTO)|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, ''));
 
 export function rowCodes(row: TranscribedRow) {
-  const barcodes = new Set<string>(), keys = new Set<string>();
-  // Two codes in one cell: Corona prints "50112000 (CC17003)", the fiscal code and its own code in parentheses.
+  const barcodes = new Set<string>(), keys = new Set<string>(), calii = new Set<string>();
+  // Several codes in one cell: Corona prints "50112000 (CC17003)", the fiscal code and its own code in parentheses.
+  // Every piece is tried as well as the whole cell. Spaces only split when every piece has a digit ("LEES 540" stays one).
   const parts = (row.codes ?? []).flatMap(c => {
-    const m = c.value.match(/^\s*([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$/);
-    return m ? [{ header: c.header, value: m[1] }, { header: c.header, value: m[2] }] : [c];
+    const byMark = c.value.split(/[()\/,;|]+/).map(s => s.trim()).filter(Boolean);
+    const bySpace = c.value.split(/[\s()\/,;|]+/).filter(Boolean);
+    const pieces = bySpace.length > 1 && bySpace.every(s => /\d/.test(s)) ? bySpace : byMark;
+    if (pieces.length < 2) return [c];
+    const split = pieces.map(value => ({ header: c.header, value }));
+    // With a fiscal code in it, the whole cell isn't a code ("50112000CC17003").
+    return split.some(p => isFiscal(p.header, p.value)) ? split : [c, ...split];
   });
+  // Our own SKU (ABC123): some suppliers print it (Sabropollo "COD:ROC211"). No barcode has that shape.
+  for (const s of [...parts.map(c => c.value), row.description ?? '']) for (const m of s.matchAll(/\b[A-Z]{3}\d{3}\b/g)) calii.add(m[0]);
   for (const c of parts) {
     const n = normCode(c.value); if (!n) continue;
     if (isBarcodeHeader(c.header)) { barcodes.add(n); continue; }
@@ -96,7 +104,7 @@ export function rowCodes(row: TranscribedRow) {
     if (/^\d{8,14}$/.test(n)) barcodes.add(n); // long numeric code may be a barcode
   }
   for (const m of (row.description ?? '').matchAll(/\d{8,14}/g)) if (!/^5\d{7}$/.test(m[0])) barcodes.add(normCode(m[0]));
-  return { barcodes: [...barcodes], keys: [...keys] };
+  return { barcodes: [...barcodes], keys: [...keys], calii: [...calii] };
 }
 // Narrow route tickets print 12 of an EAN-13's 13 digits (Barcel Zapopan "750103045994" = Golden Nuts 7501030459941).
 // The 13th is the check digit, so it can be computed; the 12-digit code stays too (it may be a real UPC-A, Takis 757528038205).
@@ -296,6 +304,8 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     return { barcode, sku };
   };
   const { barcode: byBarcode, sku: skuGlobal } = index(local), everywhere = index(catalog);
+  const byCalii = new Map<string, CatalogItem[]>();
+  for (const c of local) { const k = c.sku.toUpperCase(); byCalii.set(k, [...(byCalii.get(k) ?? []), c]); }
 
   const rows = t.rows ?? [];
   // A printed pieces total (e.g. Bimbo "PIEZAS EN VENTA 136") that equals the sum of an unlabeled
@@ -348,7 +358,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const propose = (caseSizes: (number | null)[] | null) => rows.map((row, i): Proposal => {
     const caseSize = caseSizes?.[i] ?? null, proven = caseSize ? { caseSize } : {};
     const reasons: string[] = [];
-    const { barcodes, keys } = codes[i];
+    const { barcodes, keys, calii } = codes[i];
     let item: CatalogItem | null = null, matchedBy: Proposal['matchedBy'] = null;
 
     const mapSupplier = supplier ?? t.supplier?.trim() ?? '';
@@ -373,6 +383,11 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     if (!item && skuHits.length === 1) { item = skuHits[0]; matchedBy = 'supplierSku'; }
     else if (!item && skuHits.length > 1) reasons.push('clave de proveedor en varios productos');
     if (item && matchedBy === 'supplierSku' && !ownSku) reasons.push(`la clave es de otro proveedor en Masterview (${item.supplier}); confirma el producto`);
+    // Our own SKU printed on the invoice names the product outright (Sabropollo "COD:ROC211"). It decides when no barcode or
+    // supplier code did, and a disagreement with them goes to a person.
+    const caliiHits = distinct(calii.flatMap(k => byCalii.get(k) ?? []));
+    if (!item && caliiHits.length === 1) { item = caliiHits[0]; matchedBy = 'caliiSku'; }
+    else if (item && caliiHits.length && !caliiHits.includes(item)) reasons.push(`el SKU Calii impreso (${calii.join('/')}) es otro producto (${caliiHits[0].name})`);
     // Masterview decides. A saved mapping only fills in the product when Masterview has no answer, and a person checks it.
     if (item && mapped && mapped.id !== item.id) reasons.push(`un mapeo guardado dice otro producto (${mapped.name}); se usó Masterview`);
     if (!item && mapped) { item = mapped; matchedBy = 'mapping'; reasons.push('sin coincidencia en Masterview: producto de un mapeo guardado, verifícalo'); }
@@ -387,7 +402,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       ...keys.flatMap(k => everywhere.sku.get(k) ?? []).filter(it => similarity(desc, tokens(it.name)) >= 0.3),
     ])].filter(c => c.otherCity));
     for (const c of away) reasons.push(`Otra ciudad (${c.otherCity}): el código coincide con ${c.name}`);
-    const exact = matchedBy === 'barcode' || (matchedBy === 'supplierSku' && ownSku), found = matchedBy;
+    const exact = matchedBy === 'barcode' || matchedBy === 'caliiSku' || (matchedBy === 'supplierSku' && ownSku), found = matchedBy;
     // Every reason so far is about identity: an exact code with none of them is a product we are sure of.
     const confident = exact && !reasons.length;
     // Reception: a product we aren't sure of is only a suggestion (fresa vs mora: only codes tell them apart).
