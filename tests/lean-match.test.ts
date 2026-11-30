@@ -322,3 +322,35 @@ describe('lean match', () => {
     });
   });
 });
+
+describe('Zapopan formats (Nov 30)', () => {
+  const p = (t: Transcription, items: CatalogItem[]) => match(t, items).proposals[0];
+  it('Arca Guadalajara: "Clave Producto" holds a barcode, not a SAT code', () => {
+    const r = p(doc(['Cajas', 'Botellas'], [row({ codes: [{ header: 'Clave Producto', value: '7501055392759' }, { header: 'Material', value: '4244' }], quantities: ['2.00', '24.000'] })]),
+      [item({ id: 'lim', name: 'Agua mineral sabor limonada Topo Chico 600ml', barcodes: ['7501055392759'], perPurchaseUnit: 12 })]);
+    expect(r.item?.id).toBe('lim');
+    expect(r.matchedBy).toBe('barcode');
+    expect(r.quantity).toBe(24);
+  });
+  it('Arca Guadalajara: BOTELLAS counts pieces, so a factor-1 item is not left at the number of cases', () => {
+    const r = p(doc(['Cajas', 'Botellas'], [row({ codes: [{ header: 'Material', value: '1177' }], quantities: ['2.00', '12.000'] })]),
+      [item({ id: 'tc', name: 'Agua mineral Topo Chico 1.5L', supplierSku: '1177', purchaseUnit: 'Pieza', perPurchaseUnit: 1 })]);
+    expect(r.quantity).toBe(12);
+    expect(r.status).toBe('ok');
+  });
+  it('a 12-digit ticket code finds its EAN-13 by check digit', () => {
+    const r = p(doc(['CANT'], [row({ codes: [{ header: 'COD. BARRAS', value: '750103045994' }], quantities: ['1'] })]),
+      [item({ id: 'gn', name: 'Cacahuates salados Golden Nuts 100g', supplier: 'Barcel', barcodes: ['7501030459941'], perPurchaseUnit: 1 })]);
+    expect(r.item?.id).toBe('gn');
+  });
+  it('unit Caja + "12/..." in the description + catalog Caja × 12 converts cases (Fudsend Chobani)', () => {
+    const chobani = [item({ id: 'ch', name: 'Yoghurt griego 20g proteína mango Chobani 190g', supplier: 'Fudsend', supplierSku: '1473', perPurchaseUnit: 12 })];
+    const read = (desc: string) => p(doc(['Cantidad'], [row({ codes: [{ header: 'No Identificación', value: '1473' }], description: desc, quantities: ['1'], unit: 'XBX - Caja' })]), chobani);
+    expect(read('12/6.7oz Chobani 20G Protein Mango')).toMatchObject({ quantity: 12, status: 'ok' });
+    expect(read('8/6.7oz Chobani 20G Protein Mango')).toMatchObject({ quantity: 1, status: 'review' });
+  });
+  it('matches the printed supplier name by whole words', () => {
+    const items = [item({ id: 'fl', name: 'Caja de cartón', supplier: 'Fast Logistics' }), item({ id: 'tt', name: 'Totopos para chilaquiles cuadro Totofast 250g', supplier: 'Santiago/Totofast' })];
+    expect(match({ ...doc(['Cantidad'], [row({ description: 'Chilaquiles Cuadro Chico 250g', quantities: ['72'] })]), supplier: 'TOTOFAST GDL' }, items).supplier).toBe('Santiago/Totofast');
+  });
+});

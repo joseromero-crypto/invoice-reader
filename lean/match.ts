@@ -78,7 +78,7 @@ export function normCode(v: string): string {
 }
 const isBarcodeHeader = (h: string) => /BARRA|EAN|UPC|GTIN/i.test(h);
 const isFiscal = (h: string, v: string) =>
-  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, ''));
+  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD(?!UCTO)|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, ''));
 
 export function rowCodes(row: TranscribedRow) {
   const barcodes = new Set<string>(), keys = new Set<string>();
@@ -91,6 +91,14 @@ export function rowCodes(row: TranscribedRow) {
   }
   for (const m of (row.description ?? '').matchAll(/\d{8,14}/g)) if (!/^5\d{7}$/.test(m[0])) barcodes.add(normCode(m[0]));
   return { barcodes: [...barcodes], keys: [...keys] };
+}
+// Narrow route tickets print 12 of an EAN-13's 13 digits (Barcel Zapopan "750103045994" = Golden Nuts 7501030459941).
+// The 13th is the check digit, so it can be computed; the 12-digit code stays too (it may be a real UPC-A, Takis 757528038205).
+// Matching only: mapping keys and reception matchKeys keep the codes as printed.
+export function ean13(code: string): string | null {
+  if (!/^\d{12}$/.test(code)) return null;
+  const sum = [...code].reduce((a, d, i) => a + +d * (i % 2 ? 3 : 1), 0);
+  return code + ((10 - sum % 10) % 10);
 }
 
 // Codes a confirmed mapping is saved under and looked up by (fiscal codes never count).
@@ -145,7 +153,8 @@ export function packNote(item: CatalogItem | null, q: number | null, converted: 
   return { note: `paquete de ${p.n}: ¿${q} paquetes o ${q / p.n} paquete${q / p.n === 1 ? '' : 's'} (${q} piezas)?`, ok: false };
 }
 
-const isPieceHeader = (h: string) => /PIEZ|PZA|\bPZS?\b|\bEA\b(?!.*CAJ)/i.test(h) && !/CAJ/i.test(h);
+// Arca Guadalajara prints CAJAS / BOTELLAS where Arca Monterrey prints CAJAS / PIEZAS.
+const isPieceHeader = (h: string) => /PIEZ|PZA|\bPZS?\b|BOTELL|\bEA\b(?!.*CAJ)/i.test(h) && !/CAJ/i.test(h);
 const isCaseHeader = (h: string) => /CAJ|\bCJ\b|BULTO|\bCS\b/i.test(h);
 const pieceUnit = (u: string | null) => !!u && /^(PZ|PZA|PZAS|PIEZA|PIEZAS|PIEZA\(S\)|EA|H87|UNIDAD|UN|UND)$/i.test(u.trim());
 const caseUnit = (u: string | null) => !!u && /CAJ|^CJ$|XBX|^CS$/i.test(u.trim());
@@ -172,7 +181,7 @@ function handwritten(row: TranscribedRow, printed: (number | null)[]): { vals: (
 export function quantity(row: TranscribedRow, cols: string[], item: CatalogItem | null, ignoreHand = false): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
   const printed = cols.map((_, i) => num(row.quantities?.[i]));
   const hand = ignoreHand ? null : handwritten(row, printed);
-  const q = fromColumns(row, cols, hand?.vals ?? printed, item, factorProven(cols, printed, item));
+  const q = fromColumns(row, cols, hand?.vals ?? printed, item, factorProven(cols, printed, item) || packPrinted(row, item));
   // A hand-corrected quantity is always read by a person, whatever the conversion says.
   return hand ? { ...q, ok: false, note: q.note ? `${hand.note}; ${q.note}` : hand.note } : q;
 }
@@ -181,6 +190,12 @@ export function quantity(row: TranscribedRow, cols: string[], item: CatalogItem 
 function factorProven(cols: string[], printed: (number | null)[], item: CatalogItem | null) {
   const pz = printed[cols.findIndex(isPieceHeader)], cj = printed[cols.findIndex(isCaseHeader)], n = item?.perPurchaseUnit;
   return pz != null && cj != null && !!n && Math.abs(cj * n - pz) < 1e-6;
+}
+// The row says it is billed by the case (unit "XBX - Caja") and its description starts with the case size, which is
+// the catalog's own factor (Fudsend "12/6.7oz Chobani", Caja × 12): three sources agree, so the cases convert.
+function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
+  const m = (row.description ?? '').match(/^\s*(\d+)\s*\/\s*\d/), n = item?.perPurchaseUnit;
+  return !!m && !!n && n > 1 && +m[1] === n && caseUnit(row.unit);
 }
 
 // The invoice decides the quantity. Masterview's factor checks it or suggests it, and never multiplies on its own:
@@ -266,7 +281,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     const total = (t.printedTotals ?? []).find(x => /PIEZ|PZA/i.test(x.label) && !/CAJ/i.test(x.label) && num(x.value) === sum);
     return sum > 0 && total ? `${h} (piezas: suma = ${total.label} ${num(total.value)})` : h;
   });
-  const codes = rows.map(rowCodes);
+  const codes = rows.map(r => { const c = rowCodes(r); return { ...c, barcodes: [...new Set(c.barcodes.flatMap(b => [b, ean13(b) ?? b]))] }; });
   const marks = pageMarks(rows);
 
   // Supplier: the catalog supplier whose barcodes/SKUs explain the most rows (printed legal names often
@@ -284,9 +299,10 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   };
   const printedName = (items: CatalogItem[]) => {
     if (!t.supplier) return null;
-    const printed = fold(t.supplier);
+    // Whole words: "TOTOFAST GDL" is Santiago/Totofast, not Fast Logistics.
+    const printed = new Set(fold(t.supplier).split(/[^a-z0-9]+/));
     const names = [...new Set(items.map(c => c.supplier))].filter(Boolean);
-    return names.find(s => fold(s).split(/\s+/).some(w => w.length > 3 && printed.includes(w))) ?? null;
+    return names.find(s => fold(s).split(/[^a-z0-9]+/).some(w => w.length > 3 && printed.has(w))) ?? null;
   };
   const supplier = vote({ barcode: byBarcode, sku: skuGlobal }) ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
   const pool = supplier ? local.filter(c => c.supplier === supplier) : local;
