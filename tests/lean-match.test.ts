@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { match, packOf, type CatalogItem } from '../lean/match.ts';
+import { match, packOf, rowCodes, type CatalogItem } from '../lean/match.ts';
 import type { Transcription, TranscribedRow } from '../lean/transcribe.ts';
 import { receptionRecord, RECEPTION_CONTRACT } from '../lean/reception.ts';
 
@@ -325,6 +325,20 @@ describe('lean match', () => {
 
 describe('Zapopan formats (Nov 30)', () => {
   const p = (t: Transcription, items: CatalogItem[]) => match(t, items).proposals[0];
+  it('Corona: "50112000 (CC17003)" is the fiscal code plus the supplier code', () => {
+    const r = p(doc(['CANTIDAD'], [row({ codes: [{ header: '(CODIGO) DESCRIPCION', value: '50112000 (CC17003)' }], description: 'CHORIZO F 0.200 KG CORONA', quantities: ['3.00'] }), row({ codes: [{ header: '(CODIGO) DESCRIPCION', value: '50112000 (CJ01004)' }], quantities: ['14.00'] })]),
+      [item({ id: 'cho', name: 'Chorizo de cerdo para freir Corona 200g', supplier: 'Corona', supplierSku: 'CC17003', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }), item({ id: 'x', supplier: 'Corona', supplierSku: 'CJ01004' })]);
+    expect(r.item?.id).toBe('cho');
+    expect(r.status).toBe('ok');
+    expect(rowCodes(r.row).keys).toEqual(['CC17003']);
+  });
+  it('a CAJAS total on a table with no cajas column is not compared', () => {
+    const t = doc(['CANTIDAD'], [row({ quantities: ['1.00'] }), row({ quantities: ['33.00'] })]);
+    t.printedTotals = [{ label: 'TOTAL DE PIEZAS', value: '34.00' }, { label: 'TOTAL DE CAJAS', value: '0.58 Cajas' }];
+    expect(match(t, []).totalsOk).toBe(true);
+    t.printedTotals = [{ label: 'TOTAL DE PIEZAS', value: '35.00' }];
+    expect(match(t, []).totalsOk).toBe(false);
+  });
   it('Arca Guadalajara: "Clave Producto" holds a barcode, not a SAT code', () => {
     const r = p(doc(['Cajas', 'Botellas'], [row({ codes: [{ header: 'Clave Producto', value: '7501055392759' }, { header: 'Material', value: '4244' }], quantities: ['2.00', '24.000'] })]),
       [item({ id: 'lim', name: 'Agua mineral sabor limonada Topo Chico 600ml', barcodes: ['7501055392759'], perPurchaseUnit: 12 })]);

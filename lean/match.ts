@@ -82,7 +82,12 @@ const isFiscal = (h: string, v: string) =>
 
 export function rowCodes(row: TranscribedRow) {
   const barcodes = new Set<string>(), keys = new Set<string>();
-  for (const c of row.codes ?? []) {
+  // Two codes in one cell: Corona prints "50112000 (CC17003)", the fiscal code and its own code in parentheses.
+  const parts = (row.codes ?? []).flatMap(c => {
+    const m = c.value.match(/^\s*([^()]+?)\s*\(\s*([^()]+?)\s*\)\s*$/);
+    return m ? [{ header: c.header, value: m[1] }, { header: c.header, value: m[2] }] : [c];
+  });
+  for (const c of parts) {
     const n = normCode(c.value); if (!n) continue;
     if (isBarcodeHeader(c.header)) { barcodes.add(n); continue; }
     if (isFiscal(c.header, c.value)) continue;
@@ -452,7 +457,9 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       : check(v, null, sameLabel.map(x => num(x.value) ?? 0));
     // Some invoices total a different unit than any column (e.g. TotalPiezas on a cajas-only table): only
     // count a mismatch when the label names a unit we can compare.
-    const comparable = sums.length > 0 && (/PIEZ|PZA|CAJ|CANT|UNID/i.test(t0.label));
+    // A CAJAS total on a table with no cajas column counts something else (Cremería Americana "0.58 Cajas" of 34 pieces,
+    // Sabropollo "CAJAS: 3" of 26.46 kg).
+    const comparable = sums.length > 0 && (/PIEZ|PZA|CAJ|CANT|UNID/i.test(t0.label)) && !(/CAJ/i.test(t0.label) && !cols.some(isCaseHeader));
     if (okHere) totalsOk = totalsOk ?? true;
     else if (comparable) { totalsOk = false; warnings.push(`Total impreso "${t0.label} ${t0.value}" no cuadra con la suma leída (${sums.join(' / ')}). Revisa renglón por renglón.`); }
   }
