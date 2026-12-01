@@ -28,13 +28,14 @@ const invoices:{name:string,source:string,t:Transcription}[]=[];
 const folders=readdirSync(DIR).filter(f=>statSync(join(DIR,f)).isDirectory()).sort();
 const spendFile='private/lean-bench/spend.json',spend=JSON.parse(readFileSync(spendFile,'utf8'));
 await Promise.all(folders.map(async f=>{
- const saved=join(DIR,f,'read.json'),typed=join(DIR,f,'transcription.json');let read:ReadResult;
+ const saved=join(DIR,f,'read.json'),failed=join(DIR,f,'read-failed.json'),typed=join(DIR,f,'transcription.json');let read:ReadResult;
  if(existsSync(typed)){invoices.push({name:f,source:'a mano',t:JSON.parse(readFileSync(typed,'utf8'))});return;}
  if(existsSync(saved))read=JSON.parse(readFileSync(saved,'utf8'));
+ else if(existsSync(failed)){console.log(`${f}: failed before, not re-read (delete read-failed.json to retry)`);return;}
  else{
   const photos=readdirSync(join(DIR,f)).filter(p=>/\.(jpe?g|png|webp)$/i.test(p)).sort();
   read=await transcribe(process.env.ANTHROPIC_API_KEY!,process.env.ANTHROPIC_MODEL||'claude-sonnet-5-5',await Promise.all(photos.map(p=>prepareImage(readFileSync(join(DIR,f,p))))));
-  if(read.transcription)writeFileSync(saved,JSON.stringify(read,null,2));
+  writeFileSync(read.transcription?saved:failed,JSON.stringify(read,null,2));
   spend.totalUsd+=read.costUsd;spend.calls.push({run:'hub-check',invoice:`${HUB}/${f}`,model:process.env.ANTHROPIC_MODEL||'claude-sonnet-5-5',usd:read.costUsd,usage:read.usage,at:new Date().toISOString()});
   console.log(`read ${f}: $${read.costUsd.toFixed(4)}`);
  }
