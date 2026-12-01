@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { match, packOf, rowCodes, SHIFT_WARNING, type CatalogItem } from '../lean/match.ts';
+import { match, packOf, rowCodes, mappingKeys, descriptionKey, SHIFT_WARNING, type CatalogItem } from '../lean/match.ts';
 import type { Transcription, TranscribedRow } from '../lean/transcribe.ts';
 import { receptionRecord, RECEPTION_CONTRACT } from '../lean/reception.ts';
 
@@ -130,7 +130,8 @@ describe('lean match', () => {
     ];
     const known = (code: string) => row({ codes: [{ header: 'CODIGO', value: code }], quantities: ['1'], unit: 'PZ' });
     const r = match(doc(['CANT.'], [known('LEUP420'), known('LEUP421'),
-      row({ codes: [{ header: 'CODIGO', value: 'YOBP060' }], description: 'YOGHURT BEB FRESA PAST 220G CED', quantities: ['1'], unit: 'PZ' }),
+      // A size neither product has keeps the own match weak (220G now counts against Alpura's 220ml, Dec 1).
+      row({ codes: [{ header: 'CODIGO', value: 'YOBP060' }], description: 'YOGHURT BEB FRESA PAST 1KG CED', quantities: ['1'], unit: 'PZ' }),
       row({ codes: [{ header: 'CODIGO', value: 'PTELS00029' }], description: 'LECHE DESLACTOSADA CHOCOLATE VAQUITAS', quantities: ['1'], unit: 'PZ' }),
     ]), cat);
     expect(r.supplier).toBe('Alpura');
@@ -524,5 +525,57 @@ describe('"Clave prod." is a product code unless it holds a SAT code (CH Guadalu
     expect(rowCodes(row([{ header: 'Clave prod.', value: '10151500' }])).keys).toEqual([]);
     expect(rowCodes(row([{ header: 'ClaveProdServ', value: '10151500' }])).keys).toEqual([]);
     expect(rowCodes(row([{ header: 'Clave Producto/Servicio', value: '50171832' }])).keys).toEqual([]);
+  });
+});
+
+describe('description suggestions for rows with no code (CH Guadalupe, Dec 1)', () => {
+  const chik = [
+    item({ id: 'ched', name: 'Queso cheddar rebanado Calii 250g', supplier: 'Quesos Chi-K' }),
+    item({ id: 'chedp', name: 'Queso cheddar picante Calii 250g', supplier: 'Quesos Chi-K' }),
+    item({ id: 'mozz', name: 'Perlas de queso mozzarella Calii 400gr', supplier: 'Quesos Chi-K' }),
+    item({ id: 'bolsa', name: 'Bolsa mediana ecológica Servibolsa 20pz', supplier: 'Comercializadora Cantú' }),
+    item({ id: 'tort', name: 'Tortillas de harina Calii 20pz', supplier: '2 Villas' }),
+    item({ id: 'tortc', name: 'Tortillas de harina crudas Calii 20pz', supplier: '2 Villas' }),
+    item({ id: 'cesar', name: 'Aderezo césar Clemente Jacques 237g', supplier: 'Sierra Madre' }),
+    item({ id: 'cesar2', name: 'Aderezo césar Clemente Jacques 473g', supplier: 'Sierra Madre' }),
+    item({ id: 'oli', name: 'Aceite de oliva extra virgen Oli 250ml', supplier: 'Otro', supplierSku: '213' }),
+  ];
+  const plain = (description: string) => row({ codes: [], description, quantities: ['1'], unit: 'PZ' });
+  it('tolerates a one-letter slip and names the supplier by a short joined brand', () => {
+    const r = match({ ...doc(['CANT'], [plain('QUESO MOZARELLA'), plain('QUESO CHEDDAR')]), supplier: 'LACTEOS Y DULCES REGIONALES CHI-K' }, chik);
+    expect(r.supplier).toBe('Quesos Chi-K');
+    expect(r.proposals[0].candidates[0].id).toBe('mozz');
+    expect(r.proposals[1].candidates[0].id).toBe('ched'); // fewer words the invoice doesn't print
+  });
+  it('lets the descriptions outvote a surname in a person\'s legal name', () => {
+    const r = match({ ...doc(['CANT'], [plain('Tortilla de harina Calii 20 pzs'), plain('Tortilla de harina crudas Calii 20pz')]), supplier: 'MARTHA MELISSA MIRANDA CANTU' }, chik);
+    expect(r.supplier).toBe('2 Villas');
+    expect(r.proposals.map(p => p.candidates[0].id)).toEqual(['tort', 'tortc']);
+    expect(r.proposals.every(p => p.status === 'review' && !p.item)).toBe(true);
+  });
+  it('matches a size printed in another unit', () => {
+    expect(match(doc(['CANT'], [plain('ADEREZO CESAR 237 ML')]), chik).proposals[0].candidates[0].id).toBe('cesar');
+  });
+  it('never takes another supplier\'s code on a size match alone (Qualtia tocino 250G vs Oli 250ml, code 213)', () => {
+    const cat = [...chik, item({ id: 'toc', name: 'Tocino ahumado Kir 250g', supplier: 'Qualtia', barcodes: ['7501147512133'] }), item({ id: 'jam', name: 'Jamón de pavo Kir 250g', supplier: 'Qualtia', barcodes: ['7501147500000'] })];
+    const r = match(doc(['CANT'], [row({ codes: [{ header: 'CODIGO CLIENTE', value: '7501147500000' }], description: 'JAMON PAVO KIR 250G', quantities: ['1'], unit: 'PQ' }), row({ codes: [{ header: 'CODIGO', value: '213' }, { header: 'CODIGO CLIENTE', value: '7501147512133' }], description: 'T TOCINO AHUMADO KIR 250G', quantities: ['1'], unit: 'PQ' })]), cat);
+    expect(r.supplier).toBe('Qualtia');
+    expect(r.proposals[1].item?.id).toBe('toc');
+    expect(r.proposals[1].reasons.join(' ')).not.toMatch(/apunta a otro producto/);
+  });
+  it('remembers a pick by its description when the row has no code, as a suggestion only', () => {
+    const rowA = plain('Tortilla de harina Calii 20 pzs');
+    expect(mappingKeys(rowA)).toEqual([descriptionKey('Tortilla de harina Calii 20 pzs')]);
+    expect(mappingKeys(row({ codes: [{ header: 'Clave', value: '50221300' }], description: 'Paquete de tortilla' }))).toEqual([descriptionKey('Paquete de tortilla')]);
+    const t = { ...doc(['CANT'], [rowA, plain('Tortilla de harina crudas Calii 20pz')]), supplier: 'MARTHA MELISSA MIRANDA CANTU' };
+    const maps = new Map([[`2 Villas|${descriptionKey('Tortilla de harina Calii 20 pzs')}`, 'tortc']]);
+    const cap = match(t, chik, maps), rec = match(t, chik, maps, { mode: 'recepcion' });
+    expect(cap.proposals[0].item?.id).toBe('tortc');
+    expect(cap.proposals[0].status).toBe('review');
+    expect(rec.proposals[0].item).toBeNull();
+    expect(rec.proposals[0].candidates[0].id).toBe('tortc');
+    // The same description twice on one invoice is never looked up.
+    const twice = match({ ...t, rows: [rowA, rowA] }, chik, maps);
+    expect(twice.proposals[0].item).toBeNull();
   });
 });

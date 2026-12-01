@@ -129,7 +129,13 @@ export function unitGtin(code: string): string | null {
 }
 
 // Codes a confirmed mapping is saved under and looked up by (fiscal codes never count).
-export function mappingKeys(row: TranscribedRow): string[] { const c = rowCodes(row); return [...new Set([...c.keys, ...c.barcodes])]; }
+// A row with no code at all is remembered by its printed description (small suppliers print only the SAT code, which names
+// a category: Di'delis prints 10151500 on 26 products). Like any mapping it only pre-fills a suggestion, never an ok row.
+export const descriptionKey = (description: string | null | undefined) => { const k = normCode(fold(description ?? '')); return k.length >= 4 ? `DESC${k}` : null; };
+export function mappingKeys(row: TranscribedRow): string[] {
+  const c = rowCodes(row), codes = [...new Set([...c.keys, ...c.barcodes])], d = descriptionKey(row.description);
+  return codes.length ? codes : d ? [d] : [];
+}
 // Supplier name mappings are keyed by: the catalog supplier when detected, else the printed name.
 export const mappingSupplier = (r: MatchResult, t: Transcription) => r.supplier ?? t.supplier?.trim() ?? '';
 
@@ -138,12 +144,37 @@ export const mappingSupplier = (r: MatchResult, t: Transcription) => r.supplier 
 const SHORTHAND: Record<string, string> = { bat: 'batido', beb: 'bebible', desl: 'deslactosado', deslactosada: 'deslactosado', yog: 'yoghurt', yogurt: 'yoghurt', mant: 'mantequilla', ent: 'entera', crrco: 'carranco' };
 function tokens(s: string): Set<string> {
   const t = fold(s)
-    .replace(/(\d+(?:[.,]\d+)?)\s*(ml|lt|l|g|gr|grs|kg|oz|pz|pzs)\b/g, (_, n, u) => ` ${String(parseFloat(n.replace(',', '.')))}${u === 'gr' || u === 'grs' ? 'g' : u === 'lt' ? 'l' : u === 'pzs' ? 'pz' : u} `)
+    .replace(/(\d+(?:[.,]\d+)?)\s*(ml|m\.l\.|lt|lto|lts|litros?|l|g|gr|grs|kg|oz|pz|pzs)(?![a-z])/g, (_, n, u) => {
+      let v = parseFloat(n.replace(',', '.')), unit = /^(gr|grs)$/.test(u) ? 'g' : /^(lt|lto|lts|litros?)$/.test(u) ? 'l' : u === 'm.l.' ? 'ml' : u === 'pzs' ? 'pz' : u;
+      if (unit === 'ml' && v >= 1000) { v /= 1000; unit = 'l'; } // "1000 ML" = 1L
+      return ` ${String(v)}${unit} `;
+    })
     .split(/[^a-z0-9.]+/).filter(w => w.length > 1 && !['de', 'con', 'sin', 'nr', 'pet', 'la', 'el', 'pz'].includes(w));
   return new Set(t.map(w => SHORTHAND[w] ?? w));
 }
+// One slip in a long word still counts ("MOZARELLA" = mozzarella, "tortilla" = tortillas). Words of 5 letters only differ
+// by a plural s, so pollo ≠ polvo; sizes and other numbers must match exactly.
+function oneEdit(a: string, b: string) {
+  if (a.length > b.length) [a, b] = [b, a];
+  if (b.length - a.length > 1) return false;
+  let i = 0; while (i < a.length && a[i] === b[i]) i++;
+  return a.length === b.length ? a.slice(i + 1) === b.slice(i + 1) : a.slice(i) === b.slice(i + 1);
+}
+function nearWord(w: string, b: Set<string>) {
+  if (b.has(w)) return true;
+  if (w.length < 5 || /\d/.test(w)) return false;
+  for (const x of b) {
+    if (x.length < 5 || /\d/.test(x)) continue;
+    if (Math.min(w.length, x.length) >= 6 ? oneEdit(w, x) : w + 's' === x || x + 's' === w) return true;
+  }
+  return false;
+}
+// The same size in another unit: "237 ML" = 237g (Clemente Jacques prints ml, Masterview g). Weak on its own: tocino 250g
+// isn't aceite 250ml, so it counts like a word, not like a size.
+const otherUnit = (w: string, b: Set<string>) => { const m = w.match(/^(\d+(?:\.\d+)?)(ml|g)$/); return !!m && b.has(m[1] + (m[2] === 'ml' ? 'g' : 'ml')); };
+const sharesWord = (a: Set<string>, b: Set<string>) => [...a].some(w => !/\d/.test(w) && nearWord(w, b));
 function similarity(a: Set<string>, b: Set<string>) {
-  let hit = 0; for (const w of a) if (b.has(w)) hit += /\d/.test(w) ? 2 : 1; // sizes weigh double
+  let hit = 0; for (const w of a) hit += nearWord(w, b) ? (/\d/.test(w) ? 2 : 1) : otherUnit(w, b) ? 1 : 0; // sizes weigh double
   let tot = 0; for (const w of a) tot += /\d/.test(w) ? 2 : 1;
   return tot ? hit / tot : 0;
 }
@@ -466,21 +497,50 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     // Whole words: "TOTOFAST GDL" is Santiago/Totofast, not Fast Logistics.
     // Every distinctive word of the catalog name, most words first: "IMPULSORA SANA" isn't Impulsora Sahuayo, "GRUPO COME
     // VERDE" isn't Verde Valle, "CREMERIA AGUASCALIENTES" is Cremería Aguascalientes before Pasteurizadora Aguascalientes.
-    const printed = new Set(fold(t.supplier).split(/[^a-z0-9]+/));
+    // Spaced or joined spellings count too: "ALIMENTOS AD HOC" = AdHoc.
+    const spaced = fold(t.supplier).split(/\s+/).map(w => w.replace(/[^a-z0-9]/g, '')).filter(Boolean);
+    const printed = new Set([...fold(t.supplier).split(/[^a-z0-9]+/), ...spaced, ...spaced.slice(1).map((w, k) => spaced[k] + w)]);
     const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter(w => w.length > 3 && !GENERIC_SUPPLIER_WORDS.has(w));
+    // A short brand written with a joiner names the supplier by itself: "LACTEOS Y DULCES REGIONALES CHI-K" = Quesos Chi-K.
+    const brands = (s: string) => fold(s).split(/\s+/).filter(w => /[a-z0-9][-&'][a-z0-9]/.test(w)).map(w => w.replace(/[^a-z0-9]/g, '')).filter(w => w.length >= 3);
     // "Santiago/Totofast": either name counts on its own.
     const names = [...new Set(items.map(c => c.supplier))].filter(Boolean)
-      .flatMap(s => s.split('/').map(alt => ({ s, w: words(alt) }))).filter(x => x.w.length && x.w.every(w => printed.has(w)));
+      .flatMap(s => s.split('/').map(alt => ({ s, w: words(alt), b: brands(alt) })))
+      .filter(x => x.w.length && x.w.every(w => printed.has(w)) || x.b.some(b => printed.has(b)));
     return names.sort((a, b) => b.w.length - a.w.length)[0]?.s ?? null;
   };
-  const supplier = vote({ barcode: byBarcode, sku: skuGlobal }) ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
-  const pool = supplier ? local.filter(c => c.supplier === supplier) : local;
-  const bySku = index(pool).sku;
   const withTokens = (it: CatalogItem) => {
     let names = nameTokens.get(it);
     if (!names) nameTokens.set(it, names = [it.name, ...(it.aliases ?? [])].map(tokens));
     return [it, names] as const;
   };
+  // With no code to go by, the descriptions vote: the supplier whose products are clearly the best fit for at least half the
+  // rows. It replaces a printed-name guess that explains fewer rows (2 Villas prints its owner's name, "MARTHA MELISSA
+  // MIRANDA CANTU", which named Comercializadora Cantú, a bag distributor) and fills in an unknown one (Buffets Económicos
+  // Veinte = Buchakas). It only changes suggestions and the mapping key: no row is ever ok on a description.
+  const describedBy = () => {
+    const votes = new Map<string, number>(), localTokens = local.map(withTokens);
+    let described = 0;
+    for (const r of rows) {
+      const d = tokens(r.description ?? ''); if (d.size < 2) continue;
+      described++;
+      let best = 0, who = new Set<string>();
+      for (const [it, names] of localTokens) {
+        const sc = Math.max(...names.map(tk => similarity(d, tk)));
+        if (sc > best + 1e-9) { best = sc; who = new Set([it.supplier]); } else if (Math.abs(sc - best) < 1e-9) who.add(it.supplier);
+      }
+      if (best >= 0.75 && who.size === 1) { const s = [...who][0]; votes.set(s, (votes.get(s) ?? 0) + 1); }
+    }
+    return { votes, need: Math.max(2, Math.ceil(described / 2)) };
+  };
+  const byCode = vote({ barcode: byBarcode, sku: skuGlobal });
+  let supplier = byCode ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
+  if (!byCode && rows.length && !rows.some((_, i) => codes[i].keys.length || codes[i].barcodes.length)) {
+    const { votes, need } = describedBy(), [top] = [...votes.entries()].sort((a, b) => b[1] - a[1]);
+    if (top && top[0] !== supplier && top[1] >= need && top[1] > (supplier ? votes.get(supplier) ?? 0 : 0)) supplier = top[0];
+  }
+  const pool = supplier ? local.filter(c => c.supplier === supplier) : local;
+  const bySku = index(pool).sku;
   const poolTokens = pool.map(withTokens);
   // Description candidates also cover products the hub's city doesn't have, once each.
   const localIds = new Set(local.map(c => c.id));
@@ -499,7 +559,9 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     const mapSupplier = supplier ?? t.supplier?.trim() ?? '';
     const mappedAway: CatalogItem[] = [];
     let mapped: CatalogItem | null = null;
-    for (const k of [...keys, ...barcodes]) {
+    // No code: the printed description, unless another row of this invoice prints the same one (Nor-Ver "PAQ. ARROZ NOR VER").
+    const dk = !codes[i].keys.length && !codes[i].barcodes.length && !rows.some((r, j) => j !== i && fold(r.description ?? '').trim() === fold(row.description ?? '').trim()) ? descriptionKey(row.description) : null;
+    for (const k of [...keys, ...barcodes, ...(dk ? [dk] : [])]) {
       const id = mappings.get(`${mapSupplier}|${k}`); if (!id) continue;
       const hit = local.find(c => c.id === id);
       if (hit) { mapped = hit; break; }
@@ -512,7 +574,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     // to items whose name resembles the printed description (short codes like "14" repeat across suppliers).
     // A name that merely resembles the description is not an exact match, so these rows are never ok.
     const ownSku = skuHits.length > 0;
-    if (!ownSku) skuHits = [...new Set(keys.flatMap(k => skuGlobal.get(k) ?? []))].filter(it => similarity(desc, tokens(it.name)) >= 0.3);
+    if (!ownSku) skuHits = [...new Set(keys.flatMap(k => skuGlobal.get(k) ?? []))].filter(it => { const n = tokens(it.name); return similarity(desc, n) >= 0.3 && sharesWord(desc, n); });
     if (!item && bcHits.length === 1) { item = bcHits[0]; matchedBy = 'barcode'; }
     else if (!item && bcHits.length > 1) reasons.push('código de barras en varios productos del catálogo');
     if (!item && skuHits.length === 1) { item = skuHits[0]; matchedBy = 'supplierSku'; }
@@ -547,8 +609,14 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     // A product with purchasing switched off in this city is rarely what arrived (Alpura "SABORIZADA 180 ML" was picked
     // as the disabled 200 ml Vaquitas), so it sorts as if it scored 0.3 less.
     const sortKey = (c: Candidate) => c.score - (c.purchasingOff ? 0.3 : 0);
-    const rank = (list: (readonly [CatalogItem, Set<string>[]])[]) => list.map(([it, names]) => candidate(it, Math.max(...names.map(tk => similarity(desc, tk)))))
-      .filter(c => c.score > 0.25).sort((a, b) => sortKey(b) - sortKey(a)).slice(0, 3);
+    // Ties go to the name with fewer words the invoice doesn't print: "Tortilla de harina Calii 20 pzs" is Tortillas de harina
+    // Calii 20pz, not Tortillas de harina crudas Calii 20pz; "QUESO CHEDDAR" isn't queso cheddar picante.
+    const extra = new Map<string, number>();
+    const rank = (list: (readonly [CatalogItem, Set<string>[]])[]) => list.map(([it, names]) => {
+      const sc = Math.max(...names.map(tk => similarity(desc, tk)));
+      if (sc > 0.25) extra.set(it.id, Math.min(...names.map(tk => [...tk].filter(w => !nearWord(w, desc)).length)));
+      return candidate(it, sc);
+    }).filter(c => c.score > 0.25).sort((a, b) => sortKey(b) - sortKey(a) || (extra.get(a.id) ?? 0) - (extra.get(b.id) ?? 0)).slice(0, 3);
     // The invoice supplier's own products come first; a weak own match keeps its top two places and the best other
     // suppliers' products fill in (Alpura "YOGHURT BEB FRESA PAST 220G" scored LALA 220g above Alpura 220ml).
     const own = item ? [] : rank(poolTokens);
