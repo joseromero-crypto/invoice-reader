@@ -230,10 +230,37 @@ function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
   return !!m && !!n && n > 1 && +m[1] === n && caseUnit(row.unit);
 }
 
+// Billed by weight only (Sabropollo "KGS/PZA" 6.06, Maroa/HyH unit KG, Guerreros KILOS): Retool may count that item in
+// kg (Sabropollo pechuga, Maroa: OC in Kg) or in pieces (Sabropollo molida: OC 12 Pz, billed 6.06 kg). The invoice
+// can't tell, so a person always decides; the weight in the product name gives a piece estimate. A row that also
+// prints units (Bafar UNIDADES + KILOS) uses the units and never asks. 15 of 2,721 saved rows on Nov 30.
+const kgHeader = (h: string) => /\bKGS?\b|KILO/i.test(h);
+const kgUnit = (u: string | null) => !!u && /^(KGS?|KGM|KILO(GRAMO)?S?)\b/i.test(u.trim());
+export function unitWeightKg(name: string | null | undefined): number | null {
+  const m = fold(name ?? '').match(/(?<![\d.,])(\d+(?:[.,]\d+)?)\s*(kg|kgs|g|gr|grs|gramos)\b/);
+  if (!m) return null;
+  const w = parseFloat(m[1].replace(',', '.')) / (/^k/.test(m[2]) ? 1 : 1000);
+  return w > 0 ? w : null;
+}
+function byKg(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null): { q: number; basis: string; ok: false; note: string } | null {
+  const used = vals.flatMap((v, i) => v == null ? [] : [i]);
+  if (!used.length) return null;
+  const weightOnly = used.every(i => kgHeader(cols[i] ?? ''))
+    || (kgUnit(row.unit) && used.every(i => !kgHeader(cols[i] ?? '') ? !isPieceHeader(cols[i] ?? '') && !isCaseHeader(cols[i] ?? '') && !/UNID/i.test(cols[i] ?? '') : true));
+  if (!weightOnly) return null;
+  const v = vals[used[0]]!, w = unitWeightKg(item?.name), est = w ? Math.round(v / w) : 0;
+  const note = !item ? `facturado en kg (${v} kg): elige el producto y confirma si Retool lo cuenta en kg o en piezas`
+    : est >= 1 ? `facturado en kg: ¿${v} kg o ${est} pieza${est === 1 ? '' : 's'} (${v} kg ÷ ${+(w! * 1000).toFixed(0)} g)?`
+    : `facturado en kg: ¿${v} kg o piezas?`;
+  return { q: v, basis: `${v} kg`, ok: false, note };
+}
+
 // The invoice decides the quantity. Masterview's factor checks it or suggests it, and never multiplies on its own:
 // Unidad de compra is how we buy, which isn't always how the supplier bills (Danone Silk, Caja × 6 but billed by the
 // piece, read as 36 instead of 6 on Nov 25).
 function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null, proven: boolean, caseSize: number | null = null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
+  const kg = byKg(row, cols, vals, item);
+  if (kg) return kg;
   const pi = cols.findIndex((h, i) => isPieceHeader(h) && vals[i] != null);
   const ci = cols.findIndex((h, i) => isCaseHeader(h) && vals[i] != null);
   const n = item?.perPurchaseUnit ?? null;
