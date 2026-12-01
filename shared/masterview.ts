@@ -67,12 +67,16 @@ export function cityStatus(imports:{uploaded_at:string;cities:MvReport['cities']
 }
 // Arguments for the import_mv RPC. The city barcode is stored only when it differs from the product's; the RPC recomputes that.
 export const importPayload=(plan:ReturnType<typeof planImport>)=>({p_cities:plan.cities,p_products:plan.products.map(({id:_,...p})=>p),p_rows:plan.rows.map(({city,row})=>({sku:row.sku,city,retool_id:row.retoolId,name:row.name,proveedor:row.proveedor,sku_proveedor:row.skuProveedor,unidad_compra:row.unidadCompra,piezas_por_unidad:row.piezasPorUnidad,deshabilitar_compras:row.deshabilitarCompras,tiers:row.tiers,raw:row.cityRaw}))});
+// Assembly category as one letter for latest.json (Sorting Hub's filter): c = Carnes (cold chain), f = Frutas y verduras, a = Abarrotes.
+// Empty or unknown → no letter, never a default.
+const ASSEMBLY_CATEGORY='Assembly Category (options are: frutas y verduras, carnes, abarrotes)';
+export function categoryLetter(value:unknown):'c'|'f'|'a'|undefined{const v=normName(String(value??''));return v==='carnes'?'c':v==='frutas y verduras'?'f':v==='abarrotes'?'a':undefined;}
 // masterview/latest.json for the static apps: barcode entries are objects, name entries plain strings (what Sorting Hub reads today).
 export function buildLatest(state:MvState,hubs:{name:string;city:string|null;active:boolean}[],cityTimes?:Record<string,string>){
  const products=new Map(state.products.filter(p=>!p.raw.retired_at).map(p=>[p.sku,p]));
  const rows=state.cities.filter(c=>products.has(c.sku)).sort(byCity);
  const sold=new Map<string,string[]>();for(const r of rows)sold.set(r.sku,[...(sold.get(r.sku)??[]),r.city]);
- const entry=(sku:string,c:string[])=>{const p=products.get(sku)!;return {url:p.image_url??null,name:p.name,sku,c};};
+ const entry=(sku:string,c:string[])=>{const p=products.get(sku)!,k=categoryLetter(p.raw[ASSEMBLY_CATEGORY]);return {url:p.image_url??null,name:p.name,sku,c,...(k&&{k})};};
  const map:Record<string,unknown>={},alt:Record<string,unknown[]>={};
  for(const [key,skus] of barcodeIndex(rows,sku=>products.get(sku)!.barcode)){
   const [first,...others]=ranked(skus);map[key]=entry(first.sku,sold.get(first.sku)!);

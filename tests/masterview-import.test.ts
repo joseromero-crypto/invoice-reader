@@ -54,6 +54,15 @@ it('builds latest.json in the shape the static apps read',()=>{
  expect(latest.map['750333']).toEqual({url:null,name:'Solo tapatío',sku:'SOLO',c:['Guadalajara']});
  expect(barcodeKeys('0012, 34;7.50E+03')).toEqual(['12','34','7500']);
 });
+it('adds the assembly category letter to barcode and alt entries, and nothing when it is empty or unknown',()=>{
+ const cols=`${header},"Assembly Category (options are: frutas y verduras, carnes, abarrotes)"`;
+ const plan=planImport([file([`${row(1,'CAR','Arrachera','Monterrey','11')},Carnes`,`${row(2,'FRU','Tomate','Monterrey','22')},FRUTAS Y VERDURAS`,`${row(3,'ABA','Arroz','Monterrey','33')}, abarrotes `,`${row(4,'NADA','Sin categoría','Monterrey','44')},`,`${row(5,'RARO','Otra','Monterrey','55')},Bebidas`],cols),file([`${row(6,'FRU','Tomate','CDMX','11')},Frutas y Verduras`],cols)],empty);
+ const latest=buildLatest(after(empty,plan),[]);
+ expect(latest.map['11']).toMatchObject({sku:'CAR',k:'c'});expect(latest.alt['11']).toEqual([{url:'https://img/FRU',name:'Tomate',sku:'FRU',c:['CDMX'],k:'f'}]);
+ expect(latest.map['22']).toMatchObject({sku:'FRU',k:'f'});expect(latest.map['33']).toMatchObject({sku:'ABA',k:'a'});
+ expect(latest.map['44']).not.toHaveProperty('k');expect(latest.map['55']).not.toHaveProperty('k');
+ expect(latest.map.arrachera).toBe('https://img/CAR');
+});
 it('on a name clash the Monterrey product keeps the name key',()=>{
  const plan=planImport([file([row(1,'A','Pan','Monterrey','1')]),file([row(2,'B','Pan','CDMX','2')])],empty);
  expect(buildLatest(after(empty,plan),[]).map.pan).toBe('https://img/A');
