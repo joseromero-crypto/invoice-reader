@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { match, packOf, rowCodes, type CatalogItem } from '../lean/match.ts';
+import { match, packOf, rowCodes, SHIFT_WARNING, type CatalogItem } from '../lean/match.ts';
 import type { Transcription, TranscribedRow } from '../lean/transcribe.ts';
 import { receptionRecord, RECEPTION_CONTRACT } from '../lean/reception.ts';
 
@@ -482,5 +482,34 @@ describe('the invoice proves or contradicts its own unit (CH Guadalupe sheet, No
   it('a caja unit alone never converts: it still asks', () => {
     const d = [item({ id: 'cep', name: 'Cepillo dental Colgate 2pz', supplier: 'Decasa', barcodes: ['7702010631207'], perPurchaseUnit: 12 })];
     expect(p(doc(['Cant'], [row({ codes: [{ header: 'Codigo de Barras', value: '7702010631207' }], description: 'CEP COLGATE T.ACC MED 2X1', quantities: ['7'], unit: 'CJS' })]), d)).toMatchObject({ quantity: 7, status: 'review' });
+  });
+});
+
+describe('quantities slid against the products by a bad photo (Arca DNL 5698057675, MH Guadalupe Nov 30)', () => {
+  // The rows as read: from row 2 on, each product got the next row's CAJAS / PIEZAS. TotalPiezas still adds up.
+  const read: [string, string, string][] = [
+    ['T CH AGUA MINERAL 600 ML NR PET 12', '1.000', '12'], ['T CH AGUA MINERAL 1.50 L NR PET 6', '3.000', '12'],
+    ['CIEL AGUA PURIF 5.00 L NR PET 4', '3.000', '24'], ['COCA-COLA ZERO 2.50 L NR PET 8', '1.000', '3'],
+    ['ADES FRUTAL MANZAN 946 ML NR TPK 3', '1.000', '3'], ['ADES SOYA NATURAL 946 ML NR TPK 3', '1.000', '6'],
+    ['DEL VALLE MANGO 1.00 L NR PET 6', '1.000', '6'], ['DEL VALLE NC MANZ 1.00 L NR PET 6', '1.000', '8'],
+    ['COCA-COLA 2.50 L NR PET 8', '2.000', '16'], ['COCA-COLA ZERO 1.75 L NR PET 8', '1.000', '4'],
+    ['SCL LECHE FRESA 180 ML NR TPK 4', '3.000', '12'], ['SCL LECHE CHOCOLAT 180 ML NR TPK 4', '1.000', '6'],
+    ['VITAMIN W ENERGY 500 ML NR PET 6', '1.000', '6'], ['CIEL 0% AZÚ LIMÓN 1.00 L NR PET 6', '1.000', '6'],
+  ];
+  const t = (rows: [string, string, string][]) => doc(['CAJAS', 'PIEZAS'], rows.map(([description, c, p]) => row({ description, quantities: [c, p], unit: 'CAJAS', mark: 'none' })));
+  it('warns on the page and makes the slid rows unsure, in both modes, with the usual note', () => {
+    for (const mode of ['captura', 'recepcion'] as const) {
+      const r = match(t(read), catalog, new Map(), { mode });
+      expect(r.warnings).toContain(SHIFT_WARNING);
+      expect(r.proposals.map((p, i) => p.quantityOk ? null : i + 1).filter(Boolean)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+      expect(r.proposals[3].reasons).toContain('CAJAS 1 × 8 pz/caja = 8, pero PIEZAS dice 3');
+      expect(r.proposals[0].reasons.join()).not.toMatch(/pz\/caja/);
+    }
+  });
+  it('a normal Arca page, and one odd row, get no warning', () => {
+    const right = read.map(([d], i) => { const n = +d.match(/(\d+)$/)![1], c = (i % 3) + 1; return [d, `${c}.000`, String(c * n)] as [string, string, string]; });
+    expect(match(t(right), catalog).warnings).not.toContain(SHIFT_WARNING);
+    right[4] = [right[4][0], '1.000', '5'];
+    expect(match(t(right), catalog).warnings).not.toContain(SHIFT_WARNING);
   });
 });

@@ -327,6 +327,59 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
   return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `¿${v} piezas o ${v} cajas (= ${v * n!} pz)? El catálogo compra por caja de ${n}` };
 }
 
+// ---------- quantities shifted against the products (a bad photo) ----------
+// A page photographed sideways or curled can slide the quantity columns against the descriptions: Arca DNL 5698057675
+// (MH Guadalupe, Nov 30), from row 2 to about row 12 each product got the next row's CAJAS/PIEZAS (Coca-Cola Zero 2.5L,
+// 3 cajas / 24 pz, read as 1 / 3). The totals still add up, so only the rows can show it: CAJAS × pieces per caja ≠
+// PIEZAS on several rows close together, or the numbers fitting a neighbour's caja size instead of their own. The right
+// numbers aren't guessed: the page is flagged so the hub takes the photo again.
+export const SHIFT_WARNING = 'Las cantidades no cuadran con los productos: vuelve a tomar la foto derecha y plana';
+// Arca prints the pieces per caja last, after the container: "COCA-COLA 2.50 L NR PET 8", "SCL LECHE FRESA 180 ML NR TPK 4".
+// Also "COCA-COLA 355 ML NR LAT 12 MPK" / FEMSA "24 PK" and Cremería Americana "Caja 60 pz". A consumer "(2-pack)" isn't a caja.
+const statedCaseSize = (row: TranscribedRow) => {
+  const d = row.description ?? '';
+  const m = d.match(/\b(?:PET|TPK|VID|VIDRIO|LAT|LATA|BOT|TETRA)\s+(\d{1,3})\s*$/i) ?? d.match(/(?<![\d.,-])(\d{1,3})\s*M?PK\s*$/i)
+    ?? d.match(/\bcaja\s+(?:de\s+)?(\d{1,3})\s*(?:pz|pzs|piezas)\b/i);
+  return m && +m[1] > 1 ? +m[1] : printedCaseSize(row);
+};
+function shiftedRows(rows: TranscribedRow[], cols: string[], items: (CatalogItem | null)[]): Map<number, string> | null {
+  const ci = cols.findIndex(isCaseHeader), pi = cols.findIndex(isPieceHeader);
+  if (ci < 0 || pi < 0) return null;
+  // The caja size the invoice prints on the row; Masterview's factor only when it prints none. A row that fails only
+  // against Masterview may just be a catalog that disagrees with the supplier, so it counts only by fitting a neighbour.
+  const size = rows.map((r, i) => {
+    const it = items[i], n = it && /caja/i.test(it.purchaseUnit) && it.perPurchaseUnit && it.perPurchaseUnit > 1 ? it.perPurchaseUnit : null;
+    const own = statedCaseSize(r);
+    return own ? { n: own, stated: true } : n ? { n, stated: false } : null;
+  });
+  const out = new Map<number, string>();
+  const photos = [...new Set(rows.map(r => r.photo ?? null))];
+  for (const photo of photos) {
+    const idx = rows.flatMap((r, i) => (r.photo ?? null) === photo && r.mark !== 'cross' ? [i] : []);
+    // Rows that can be checked: cajas and piezas printed, and a caja size known.
+    const check = idx.flatMap(i => {
+      const c = num(rows[i].quantities?.[ci]), p = num(rows[i].quantities?.[pi]), s = size[i];
+      return c != null && p != null && c > 0 && p > 0 && s ? [{ i, c, p, n: s.n, stated: s.stated }] : [];
+    });
+    const fails = check.map((x, k) => {
+      if (Math.abs(x.c * x.n - x.p) < 1e-6) return null;
+      const fitsNeighbour = [check[k - 1], check[k + 1]].some(y => y && y.n !== x.n && Math.abs(x.c * y.n - x.p) < 1e-6);
+      return x.stated || fitsNeighbour ? { k, ...x, fitsNeighbour } : null;
+    }).filter(x => x != null);
+    // Clusters of failing rows at most 3 checkable rows apart: 3 or more, or 2 that each fit a neighbour's caja size.
+    const clusters: (typeof fails)[] = [];
+    for (const f of fails) { const last = clusters.at(-1); if (last && f.k - last.at(-1)!.k <= 3) last.push(f); else clusters.push([f]); }
+    for (const cl of clusters) {
+      const neighbours = cl.filter(f => f.fitsNeighbour).length;
+      if (!(cl.length >= 3 || (cl.length >= 2 && neighbours >= 2))) continue;
+      const failed = new Map(cl.map(f => [f.i, `${cols[ci]} ${f.c} × ${f.n} pz/caja = ${f.c * f.n}, pero ${cols[pi]} dice ${f.p}`]));
+      // The rows in between were read from the same slid columns, even when their numbers happen to fit.
+      for (const i of idx.filter(i => i >= cl[0].i && i <= cl.at(-1)!.i)) out.set(i, failed.get(i) ?? 'cantidades de esta parte de la hoja recorridas: confirma la cantidad');
+    }
+  }
+  return out.size ? out : null;
+}
+
 // ---------- marks ----------
 // What a repeated mark looks like in a read: the same highlighter comes back as "code highlighted in yellow" or
 // "yellow highlighter on code", and as mark "other" or "none", from one read to the next.
@@ -561,6 +614,16 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const proposals = casesProof ? propose(casesProof.sizes) : first;
   // Free sanity check: printed quantity totals vs the sum of each quantity column.
   const warnings: string[] = [];
+  const shifted = shiftedRows(rows, cols, proposals.map(p => p.item));
+  if (shifted) {
+    warnings.push(SHIFT_WARNING);
+    for (const [i, note] of shifted) {
+      const p = proposals[i];
+      if (p.status === 'excluded') continue;
+      p.quantityOk = false; p.status = 'review';
+      if (!p.reasons.some(r => r.includes(' pz/caja = '))) p.reasons.push(note); // quantity() may have said it already
+    }
+  }
   if (sharedBarcodes.size) warnings.push(`El código de barras ${[...sharedBarcodes].join(', ')} se leyó en renglones de productos distintos: revisa que los códigos de los renglones siguientes no estén recorridos.`);
   let totalsOk: boolean | null = null;
   // "TotalCantidad (photo 2)": the model says which photo the total is on (Qualtia RK 262247 / 262246, Nov 24).
