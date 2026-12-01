@@ -462,3 +462,25 @@ describe('CH Guadalupe formats (Nov 30)', () => {
     expect(match(doc(['Cant'], [dip('DIP PIQUIN'), dip('DIP CHIPOTLE')]), dips).proposals.map(x => x.status)).toEqual(['review', 'review']);
   });
 });
+
+describe('the invoice proves or contradicts its own unit (CH Guadalupe sheet, Nov 30)', () => {
+  const p = (t: Transcription, items: CatalogItem[]) => match(t, items).proposals[0];
+  const tuna = [item({ id: 'pdi', name: 'Atún en agua Dolores 133g', supplier: 'Pinsa', barcodes: ['7501045403915'], perPurchaseUnit: 36 })];
+  const pinsa = (desc: string, unit = 'EA', items = tuna) => p(doc(['CANT'], [row({ codes: [{ header: 'NO IDENTIFICACION', value: '7501045403915' }], description: desc, quantities: ['71'], unit })]), items);
+  it('"CAJA ... 36 - 133 GR" with the catalog factor converts, even under a pieces unit (Pinsa: 255 printed, 8,676 received)', () => {
+    expect(pinsa('CAJA ATUN DOLORES AGUA AF 36 - 133 GR')).toMatchObject({ quantity: 2556, status: 'ok' });
+  });
+  it('a pieces unit is never ok when the description says it is a case the catalog does not explain', () => {
+    expect(pinsa('CAJA ATUN DOLORES AGUA AF 24 - 133 GR')).toMatchObject({ quantity: 71, status: 'review' });
+    expect(pinsa('CAJA ATUN DOLORES AGUA AF 36 - 133 GR', 'EA', [{ ...tuna[0], purchaseUnit: 'Pieza', perPurchaseUnit: 1 }])).toMatchObject({ quantity: 71, status: 'review' });
+    expect(pinsa('ATUN DOLORES AGUA 133 GR')).toMatchObject({ quantity: 71, status: 'ok' }); // no case on the row: pieces
+  });
+  it('PZS (Calii FDR reingreso form) is a pieces unit', () => {
+    const chips = [item({ id: 'ch', name: 'Papas saladas Calii 200g', supplier: 'Chips Inc', barcodes: ['767203600078'], perPurchaseUnit: 15 })];
+    expect(p(doc(['Cantidad en FDR'], [row({ codes: [{ header: 'Código de barras', value: '767203600078' }], quantities: ['15'], unit: 'PZS' })]), chips)).toMatchObject({ quantity: 15, status: 'ok' });
+  });
+  it('a caja unit alone never converts: it still asks', () => {
+    const d = [item({ id: 'cep', name: 'Cepillo dental Colgate 2pz', supplier: 'Decasa', barcodes: ['7702010631207'], perPurchaseUnit: 12 })];
+    expect(p(doc(['Cant'], [row({ codes: [{ header: 'Codigo de Barras', value: '7702010631207' }], description: 'CEP COLGATE T.ACC MED 2X1', quantities: ['7'], unit: 'CJS' })]), d)).toMatchObject({ quantity: 7, status: 'review' });
+  });
+});

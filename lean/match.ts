@@ -181,7 +181,8 @@ export function packNote(item: CatalogItem | null, q: number | null, converted: 
 // Arca Guadalajara prints CAJAS / BOTELLAS where Arca Monterrey prints CAJAS / PIEZAS.
 const isPieceHeader = (h: string) => /PIEZ|PZA|\bPZS?\b|BOTELL|\bEA\b(?!.*CAJ)/i.test(h) && !/CAJ/i.test(h);
 const isCaseHeader = (h: string) => /CAJ|\bCJ\b|BULTO|\bCS\b/i.test(h);
-const pieceUnit = (u: string | null) => !!u && /^(PZ|PZA|PZAS|PIEZA|PIEZAS|PIEZA\(S\)|EA|H87|UNIDAD|UN|UND)$/i.test(u.trim());
+// PZS: Calii's own FDR reingreso form; Unidades: Wild Foods (CH Guadalupe sheet: what was received = the printed number).
+const pieceUnit = (u: string | null) => !!u && /^(PZ|PZA|PZAS|PZS|PIEZA|PIEZAS|PIEZA\(S\)|EA|H87|UNIDAD|UNIDADES|UN|UND)$/i.test(u.trim());
 const caseUnit = (u: string | null) => !!u && /CAJ|^CJ$|XBX|^CS$/i.test(u.trim());
 
 // Handwriting rules over printing: a number written by the receiver, or a signed adjustment ("-2"), replaces the
@@ -242,9 +243,11 @@ export function printedCaseSize(row: TranscribedRow): number | null {
   const d = fold(row.description ?? '');
   const display = d.match(/(?<![\d.,])(\d+)\s*u\s+display\b/);
   if (display) return +display[1];
-  if (!caseUnit(row.unit)) return null;
-  const m = d.match(/^\s*(\d+)\s*\/\s*\d/) ?? d.match(/(?<![\d.,\/])(\d+)\s*\/\s*\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos|ml|oz|kg|l|lt|lts)\b/) ?? d.match(/\(\s*(\d+)\s*u\s*\)/);
-  return m ? +m[1] : null;
+  // The case word can be in the unit or in the description: Pinsa prints unit "EA" on "CAJA ATUN DOLORES AGUA AF 36 - 133 GR"
+  // and "CHAROLA ATUN ... 24-135 GR", and bills cajas (Nov 25: 255 printed, 8,676 cans received = Σ cajas × N).
+  if (!caseUnit(row.unit) && !/\b(caja|cajas|charola|cja|exhibidor)\b/.test(d)) return null;
+  const m = d.match(/^\s*(\d+)\s*\/\s*\d/) ?? d.match(/(?<![\d.,\/-])(\d+)\s*[\/-]\s*\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos|ml|oz|kg|l|lt|lts)\b/) ?? d.match(/\(\s*(\d+)\s*u\s*\)/);
+  return m && +m[1] > 1 ? +m[1] : null;
 }
 function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
   const n = item?.perPurchaseUnit, size = printedCaseSize(row);
@@ -312,9 +315,15 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
     ? { q: v, basis: `${v} ${row.unit}`, ok: true }
     : { q: null, basis: `${cols[oi] ?? 'cantidad'} ${v} (elige el producto para convertir)`, ok: false };
   if (!item.purchaseUnit || (itemByCase && !n)) return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: 'el catálogo no tiene unidad de compra/piezas por caja' };
-  if (!itemByCase || n === 1) return { q: v, basis: `${cols[oi]} ${v} (catálogo: 1 ${item.purchaseUnit || 'pieza'} = 1)`, ok: true };
+  // The invoice says this row is a case of N that the catalog doesn't explain: never ok on the printed number alone.
+  // A count that is the Masterview item's own pack ("45g 5U DISPLAY" = Wild Foods bars (5-pack)) is the item, not a case of it.
+  const own = printedCaseSize(row), saysCase = own && packOf(item.name)?.n !== own ? own : null;
+  if (!itemByCase || n === 1) return saysCase
+    ? { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `la factura dice caja de ${saysCase}: ¿${v} piezas o ${v} cajas (= ${v * saysCase} pz)? El catálogo compra por ${item.purchaseUnit || 'pieza'}` }
+    : { q: v, basis: `${cols[oi]} ${v} (catálogo: 1 ${item.purchaseUnit || 'pieza'} = 1)`, ok: true };
   if (proven) return { q: v * n!, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón)`, ok: true };
-  if (!inCases && pieceUnit(row.unit)) return { q: v, basis: `${v} ${row.unit}`, ok: true };
+  if (!inCases && pieceUnit(row.unit) && !saysCase) return { q: v, basis: `${v} ${row.unit}`, ok: true };
+  if (saysCase) return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `la factura dice caja de ${saysCase} y el catálogo caja de ${n}: ¿${v} piezas o ${v} cajas?` };
   return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `¿${v} piezas o ${v} cajas (= ${v * n!} pz)? El catálogo compra por caja de ${n}` };
 }
 
