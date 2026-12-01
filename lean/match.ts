@@ -78,8 +78,12 @@ export function normCode(v: string): string {
   return /^\d+$/.test(s) ? s.replace(/^0+(?=\d)/, '') : s;
 }
 const isBarcodeHeader = (h: string) => /BARRA|EAN|UPC|GTIN/i.test(h);
+// SAT unit keys aren't product codes either: CH Guadalupe's Granjas Orespi prints "Código: H87" on every egg row, Bokados
+// "CVEUDM", Wild Foods "Código Unidad". Saved as a mapping key, one pick would pre-fill every row.
+const isUnitCode = (h: string, v: string) =>
+  /UNIDAD|\bUDM\b|CVEUDM|\bU\.?M\.?$/i.test(h) || /^(H87|E48|KGM|GRM|LTR|MLT|XBX|XPK|XUN|XKI|XPX|XBG|XBO|XCN|XCT|XSA|XLT|ACT)$/i.test(v.trim());
 const isFiscal = (h: string, v: string) =>
-  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD(?!UCTO)|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, ''));
+  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD(?!UCTO)|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, '')) || isUnitCode(h, v);
 
 export function rowCodes(row: TranscribedRow) {
   const barcodes = new Set<string>(), keys = new Set<string>(), calii = new Set<string>();
@@ -113,6 +117,13 @@ export function ean13(code: string): string | null {
   if (!/^\d{12}$/.test(code)) return null;
   const sum = [...code].reduce((a, d, i) => a + +d * (i % 2 ? 3 : 1), 0);
   return code + ((10 - sum % 10) % 10);
+}
+
+// A GTIN-14 is a case code: indicator digit, the unit's 12 digits, check digit (Toyo "10073575295802"). Más Bodega P&G
+// prints it with the SAT code stuck on ("17500435257982" + "12161902"). The unit's EAN-13 is computed from it.
+export function unitGtin(code: string): string | null {
+  const m = code.match(/^[1-8](\d{12})\d(?:\d{8})?$/);
+  return m ? normCode(ean13(m[1])!) : null;
 }
 
 // Codes a confirmed mapping is saved under and looked up by (fiscal codes never count).
@@ -225,9 +236,19 @@ function byProvenCase(v: number, size: number, item: CatalogItem | null): { q: n
   if (n && n > 1 && n !== size) return { q: pz, basis, ok: false, note: `la factura trae cajas de ${size} (cuadra con el total impreso); el catálogo dice caja de ${n}` };
   return { q: pz, basis, ok: true };
 }
+// CH Guadalupe formats of the same thing: Empacados "AJO EN POLVO 10/70 GR" and Pinsa "24/135 G" (unit CAJA),
+// Europastry "Croissant (24u)" (XBX-Cajas), and Wild Foods "45g 16U DISPLAY", where the display is the case itself.
+export function printedCaseSize(row: TranscribedRow): number | null {
+  const d = fold(row.description ?? '');
+  const display = d.match(/(?<![\d.,])(\d+)\s*u\s+display\b/);
+  if (display) return +display[1];
+  if (!caseUnit(row.unit)) return null;
+  const m = d.match(/^\s*(\d+)\s*\/\s*\d/) ?? d.match(/(?<![\d.,\/])(\d+)\s*\/\s*\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos|ml|oz|kg|l|lt|lts)\b/) ?? d.match(/\(\s*(\d+)\s*u\s*\)/);
+  return m ? +m[1] : null;
+}
 function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
-  const m = (row.description ?? '').match(/^\s*(\d+)\s*\/\s*\d/), n = item?.perPurchaseUnit;
-  return !!m && !!n && n > 1 && +m[1] === n && caseUnit(row.unit);
+  const n = item?.perPurchaseUnit, size = printedCaseSize(row);
+  return !!n && n > 1 && size === n && /caja/i.test(item!.purchaseUnit);
 }
 
 // Billed by weight only (Sabropollo "KGS/PZA" 6.06, Maroa/HyH unit KG, Guerreros KILOS): Retool may count that item in
@@ -261,10 +282,14 @@ function byKg(row: TranscribedRow, cols: string[], vals: (number | null)[], item
 function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null, proven: boolean, caseSize: number | null = null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
   const kg = byKg(row, cols, vals, item);
   if (kg) return kg;
-  const pi = cols.findIndex((h, i) => isPieceHeader(h) && vals[i] != null);
   const ci = cols.findIndex((h, i) => isCaseHeader(h) && vals[i] != null);
   const n = item?.perPurchaseUnit ?? null;
   const itemByCase = !!item && /caja/i.test(item.purchaseUnit);
+  // A column with no unit in its header that equals Cajas × the catalog factor on this row counts pieces: Calii's own
+  // printed OC (CH Guadalupe "Copia para recibo": Pedido 10 / Cajas 1, caja de 10).
+  let pi = cols.findIndex((h, i) => isPieceHeader(h) && vals[i] != null);
+  if (pi < 0 && ci >= 0 && itemByCase && n && n > 1)
+    pi = cols.findIndex((h, i) => i !== ci && !isCaseHeader(h) && vals[i] != null && Math.abs(vals[ci]! * n - vals[i]!) < 1e-6);
   if (pi >= 0) {
     const pz = vals[pi]!;
     // PIEZAS counts what's inside the Retool unit (Arca "12 MPK": CAJAS 3, PIEZAS 36 = 3 packs of 12). Only when the
@@ -288,7 +313,7 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
     : { q: null, basis: `${cols[oi] ?? 'cantidad'} ${v} (elige el producto para convertir)`, ok: false };
   if (!item.purchaseUnit || (itemByCase && !n)) return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: 'el catálogo no tiene unidad de compra/piezas por caja' };
   if (!itemByCase || n === 1) return { q: v, basis: `${cols[oi]} ${v} (catálogo: 1 ${item.purchaseUnit || 'pieza'} = 1)`, ok: true };
-  if (inCases && proven) return { q: v * n!, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón)`, ok: true };
+  if (proven) return { q: v * n!, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón)`, ok: true };
   if (!inCases && pieceUnit(row.unit)) return { q: v, basis: `${v} ${row.unit}`, ok: true };
   return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `¿${v} piezas o ${v} cajas (= ${v * n!} pz)? El catálogo compra por caja de ${n}` };
 }
@@ -317,6 +342,9 @@ function pageMarks(rows: TranscribedRow[]): { neutral: Set<string>; unmarked: bo
   return { neutral: new Set(neutral), unmarked, allCrossed: rows.length >= 2 && !open.length };
 }
 
+// Words in catalog supplier names that say which line or city, not who (Bachoco Congelados = BACHOCO, S.A. DE C.V.).
+const GENERIC_SUPPLIER_WORDS = new Set(['congelados', 'natural', 'huevo', 'monterrey', 'guadalajara', 'cdmx', 'comercial', 'comercializadora', 'bebidas', 'alimentos', 'productos', 'grupo', 'mexico', 'distribuidora']);
+
 // ---------- main ----------
 export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappings = new Map(), opts: MatchOptions = {}): MatchResult {
   const reception = opts.mode === 'recepcion';
@@ -343,8 +371,18 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     const total = (t.printedTotals ?? []).find(x => /PIEZ|PZA/i.test(x.label) && !/CAJ/i.test(x.label) && num(x.value) === sum);
     return sum > 0 && total ? `${h} (piezas: suma = ${total.label} ${num(total.value)})` : h;
   });
-  const codes = rows.map(r => { const c = rowCodes(r); return { ...c, barcodes: [...new Set(c.barcodes.flatMap(b => [b, ean13(b) ?? b]))] }; });
+  const codes = rows.map(r => { const c = rowCodes(r); return { ...c, barcodes: [...new Set(c.barcodes.flatMap(b => [b, ean13(b) ?? b, unitGtin(b) ?? b]))] }; });
   const marks = pageMarks(rows);
+  // A code printed on several rows with different descriptions names a family, not a product (Sta Evelia "CLAVE: DIP" on
+  // four flavours, Fudsend "S0137702" on five yogurts). It never matches a supplier code or a saved mapping.
+  // The same barcode on two different products is a misread, and the rows after it may be shifted (Más Bodega P&G Nov 28:
+  // Salvo's barcode read again on ORAL-B, then Pantene got ORAL-B's): that barcode isn't used, and the document warns.
+  const shared = new Set<string>(), sharedBarcodes = new Set<string>();
+  { const seen = new Map<string, string>(), seenBc = new Map<string, string>();
+    const note = (m: Map<string, string>, out: Set<string>, k: string, d: string) => { const prev = m.get(k); if (prev === undefined) m.set(k, d); else if (prev !== d) out.add(k); };
+    codes.forEach((c, i) => { const d = fold(rows[i].description ?? '').trim();
+      for (const k of c.keys) note(seen, shared, k, d);
+      for (const b of new Set(rowCodes(rows[i]).barcodes)) if (b.length >= 11) note(seenBc, sharedBarcodes, b, d); }); } // EAN/UPC/GTIN, not SAT codes
 
   // Supplier: the catalog supplier whose barcodes/SKUs explain the most rows (printed legal names often
   // differ from catalog names, e.g. "Comercializadora de Lácteos" = LALA). Fall back to the printed name.
@@ -353,7 +391,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     codes.forEach(c => {
       const hit = new Set<string>();
       for (const b of c.barcodes) for (const it of ix.barcode.get(b) ?? []) hit.add(it.supplier);
-      for (const k of c.keys) for (const it of ix.sku.get(k) ?? []) hit.add(it.supplier);
+      for (const k of c.keys) if (!shared.has(k)) for (const it of ix.sku.get(k) ?? []) hit.add(it.supplier);
       for (const s of hit) votes.set(s, (votes.get(s) ?? 0) + 1);
     });
     const ranked = [...votes.entries()].sort((a, b) => b[1] - a[1]);
@@ -362,9 +400,14 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const printedName = (items: CatalogItem[]) => {
     if (!t.supplier) return null;
     // Whole words: "TOTOFAST GDL" is Santiago/Totofast, not Fast Logistics.
+    // Every distinctive word of the catalog name, most words first: "IMPULSORA SANA" isn't Impulsora Sahuayo, "GRUPO COME
+    // VERDE" isn't Verde Valle, "CREMERIA AGUASCALIENTES" is Cremería Aguascalientes before Pasteurizadora Aguascalientes.
     const printed = new Set(fold(t.supplier).split(/[^a-z0-9]+/));
-    const names = [...new Set(items.map(c => c.supplier))].filter(Boolean);
-    return names.find(s => fold(s).split(/[^a-z0-9]+/).some(w => w.length > 3 && printed.has(w))) ?? null;
+    const words = (s: string) => fold(s).split(/[^a-z0-9]+/).filter(w => w.length > 3 && !GENERIC_SUPPLIER_WORDS.has(w));
+    // "Santiago/Totofast": either name counts on its own.
+    const names = [...new Set(items.map(c => c.supplier))].filter(Boolean)
+      .flatMap(s => s.split('/').map(alt => ({ s, w: words(alt) }))).filter(x => x.w.length && x.w.every(w => printed.has(w)));
+    return names.sort((a, b) => b.w.length - a.w.length)[0]?.s ?? null;
   };
   const supplier = vote({ barcode: byBarcode, sku: skuGlobal }) ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
   const pool = supplier ? local.filter(c => c.supplier === supplier) : local;
@@ -385,7 +428,8 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const propose = (caseSizes: (number | null)[] | null) => rows.map((row, i): Proposal => {
     const caseSize = caseSizes?.[i] ?? null, proven = caseSize ? { caseSize } : {};
     const reasons: string[] = [];
-    const { barcodes, keys, calii } = codes[i];
+    const bad = new Set(rowCodes(row).barcodes.filter(b => sharedBarcodes.has(b)).flatMap(b => [b, ean13(b) ?? b, unitGtin(b) ?? b]));
+    const barcodes = codes[i].barcodes.filter(b => !bad.has(b)), calii = codes[i].calii, keys = codes[i].keys.filter(k => !shared.has(k) && !bad.has(k));
     let item: CatalogItem | null = null, matchedBy: Proposal['matchedBy'] = null;
 
     const mapSupplier = supplier ?? t.supplier?.trim() ?? '';
@@ -508,6 +552,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const proposals = casesProof ? propose(casesProof.sizes) : first;
   // Free sanity check: printed quantity totals vs the sum of each quantity column.
   const warnings: string[] = [];
+  if (sharedBarcodes.size) warnings.push(`El código de barras ${[...sharedBarcodes].join(', ')} se leyó en renglones de productos distintos: revisa que los códigos de los renglones siguientes no estén recorridos.`);
   let totalsOk: boolean | null = null;
   // "TotalCantidad (photo 2)": the model says which photo the total is on (Qualtia RK 262247 / 262246, Nov 24).
   const onPhoto = (label: string) => { const m = label.match(/\(?\s*(?:photo|foto)\s*(\d+)\s*\)?/i); return m ? +m[1] : null; };

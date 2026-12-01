@@ -415,3 +415,50 @@ describe('caja size proven by the printed pieces total (FEMSA, Nov 30)', () => {
     expect(plain.proposals[0]).toMatchObject({ quantity: 2, status: 'review' });
   });
 });
+
+describe('CH Guadalupe formats (Nov 30)', () => {
+  const p = (t: Transcription, items: CatalogItem[]) => match(t, items).proposals[0];
+  it('a GTIN-14 case code, even with the SAT code stuck on, finds its unit EAN-13 (Más Bodega P&G)', () => {
+    const ace = [item({ id: 'ace', name: 'Detergente líquido 1 para todo Ace 4.85L', supplier: 'Más Bodega P&G', barcodes: ['7500435257985'], perPurchaseUnit: 2 })];
+    expect(p(doc(['Caj'], [row({ codes: [{ header: 'Codigo Barras', value: '1750043525798212161902' }], description: 'ACE 1 PARA TODO 4.85 LT', quantities: ['62'] })]), ace).item?.id).toBe('ace');
+  });
+  it('the same barcode on two different products is not used, and the document warns', () => {
+    const items = [item({ id: 'salvo', name: 'Lavatrastes líquido pure limón Salvo 750ml', barcodes: ['7500435147900'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 })];
+    const bc = (d: string) => row({ codes: [{ header: 'Codigo Barras', value: '7500435147900' }], description: d, quantities: ['3'], unit: 'PZA' });
+    const r = match(doc(['Cant'], [bc('LAVATRASTES SALVO PURE 750'), bc('ORAL-B COMPLETE BLUE 4IN1')]), items);
+    expect(r.proposals.map(x => x.item?.id ?? null)).toEqual([null, null]);
+    expect(r.warnings[0]).toMatch(/recorridos/);
+    // Two OC lines of the same product (Golmex: two orders on one copy) are not a misread.
+    expect(match(doc(['Cant'], [bc('Salvo'), bc('Salvo')]), items).warnings).toEqual([]);
+  });
+  it('the case size printed in the description, equal to the catalog factor, converts cases', () => {
+    const one = (desc: string, unit: string, n = 24) => p(doc(['Cantidad'], [row({ codes: [{ header: 'Código', value: 'K1' }], description: desc, quantities: ['2'], unit })]),
+      [item({ id: 'k', name: 'Croissant Nūbe 65g', supplier: 'Europastry', supplierSku: 'K1', perPurchaseUnit: n })]);
+    expect(one('Croissant Fully Baked (24u)', 'XBX-Cajas')).toMatchObject({ quantity: 48, status: 'ok' });
+    expect(one('PRAGNA ESPECIERO AJO EN POLVO 10/70 GR', 'CAJA', 10)).toMatchObject({ quantity: 20, status: 'ok' });
+    expect(one('WILD PROTEIN BAR CARAMELO 45g 16U DISPLAY', 'Unidades', 16)).toMatchObject({ quantity: 32, status: 'ok' });
+    expect(one('Croissant Fully Baked (24u)', 'Pieza')).toMatchObject({ quantity: 2, status: 'ok' }); // billed by the piece
+    expect(one('Croissant Fully Baked (20u)', 'XBX-Cajas')).toMatchObject({ quantity: 2, status: 'review' }); // catalog disagrees
+  });
+  it('an unlabeled column equal to Cajas × the catalog factor counts pieces (Calii OC copy: Pedido / Cajas)', () => {
+    const ob = [item({ id: 'ob', name: 'Mini obleas sabor chocolate Chocko Obleas 18g', supplier: 'Golmex', barcodes: ['7503024522754'], perPurchaseUnit: 10 })];
+    const r = (q: [string, string]) => p(doc(['Pedido', 'Cajas'], [row({ codes: [{ header: 'Código', value: '7503024522754' }], quantities: q, unit: 'Pz' })]), ob);
+    expect(r(['50', '5'])).toMatchObject({ quantity: 50, status: 'ok' });
+    expect(r(['40', '5'])).toMatchObject({ quantity: 5, status: 'review' });
+  });
+  it('printed supplier names need every distinctive word of the catalog name', () => {
+    const items = [item({ id: 'a', supplier: 'Impulsora Sahuayo' }), item({ id: 'b', supplier: 'Verde Valle' }), item({ id: 'c', supplier: 'Come Verde' }),
+      item({ id: 'd', supplier: 'Pasteurizadora Aguascalientes SA de CV' }), item({ id: 'e', supplier: 'Cremería Aguascalientes' }), item({ id: 'f', supplier: 'Bachoco Congelados' })];
+    const sup = (s: string) => match({ ...doc(['Cantidad'], [row({ description: 'x', quantities: ['1'] })]), supplier: s }, items).supplier;
+    expect(sup('IMPULSORA SANA')).toBeNull();
+    expect(sup('GRUPO COME VERDE')).toBe('Come Verde');
+    expect(sup('CREMERIA AGUASCALIENTES, S.A. DE C.V.')).toBe('Cremería Aguascalientes');
+    expect(sup('BACHOCO, S.A. DE C.V.')).toBe('Bachoco Congelados');
+  });
+  it('unit keys and codes shared by different products are not product codes', () => {
+    expect(rowCodes(row({ codes: [{ header: 'Código', value: 'H87' }, { header: 'CVEUDM', value: 'PZA' }] })).keys).toEqual([]);
+    const dips = [item({ id: 'dip', name: 'Dip jocoque chipotle Sta Evelia 250g', supplier: 'Sta Evelia', supplierSku: 'DIP', purchaseUnit: 'Pieza', perPurchaseUnit: 1 })];
+    const dip = (d: string) => row({ codes: [{ header: 'CLAVE', value: 'DIP' }], description: d, quantities: ['15'], unit: 'PZA' });
+    expect(match(doc(['Cant'], [dip('DIP PIQUIN'), dip('DIP CHIPOTLE')]), dips).proposals.map(x => x.status)).toEqual(['review', 'review']);
+  });
+});
