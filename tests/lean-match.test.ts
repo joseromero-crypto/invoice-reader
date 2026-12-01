@@ -513,3 +513,16 @@ describe('quantities slid against the products by a bad photo (Arca DNL 56980576
     expect(match(t(right), catalog).warnings).not.toContain(SHIFT_WARNING);
   });
 });
+
+describe('"Clave prod." is a product code unless it holds a SAT code (CH Guadalupe, Dec 1)', () => {
+  const row = (codes: { header: string; value: string }[]) => ({ codes, description: 'x', quantities: ['1'], unit: 'PZA', mark: 'none' } as unknown as TranscribedRow);
+  it('keeps Tía Ofilia and Zumitam codes printed under "Clave prod."', () => {
+    expect(rowCodes(row([{ header: 'Clave prod.', value: 'PT100CO04' }])).keys).toEqual(['PT100CO04']);
+    expect(rowCodes(row([{ header: 'Clave prod.', value: '7503027758044' }])).barcodes).toContain('7503027758044');
+  });
+  it('still drops SAT codes, whatever they start with', () => {
+    expect(rowCodes(row([{ header: 'Clave prod.', value: '10151500' }])).keys).toEqual([]);
+    expect(rowCodes(row([{ header: 'ClaveProdServ', value: '10151500' }])).keys).toEqual([]);
+    expect(rowCodes(row([{ header: 'Clave Producto/Servicio', value: '50171832' }])).keys).toEqual([]);
+  });
+});

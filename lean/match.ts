@@ -82,8 +82,10 @@ const isBarcodeHeader = (h: string) => /BARRA|EAN|UPC|GTIN/i.test(h);
 // "CVEUDM", Wild Foods "Código Unidad". Saved as a mapping key, one pick would pre-fill every row.
 const isUnitCode = (h: string, v: string) =>
   /UNIDAD|\bUDM\b|CVEUDM|\bU\.?M\.?$/i.test(h) || /^(H87|E48|KGM|GRM|LTR|MLT|XBX|XPK|XUN|XKI|XPX|XBG|XBO|XCN|XCT|XSA|XLT|ACT)$/i.test(v.trim());
+// "Clave prod." is fiscal only when it holds an 8-digit SAT code: Tía Ofilia (PT100CO04), Zumitam and TR Derivados (EAN-13)
+// print their own codes under it (CH Guadalupe, Dec 1). "Clave Prod. Serv." / ClaveProdServ is always fiscal.
 const isFiscal = (h: string, v: string) =>
-  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?PROD(?!UCTO)|CLAVE ?SAT|OBJETO/i.test(h) || /^5\d{7}$/.test(v.replace(/\D/g, '')) || isUnitCode(h, v);
+  /CVE ?PROD|PROD\.? ?SERV|\bSAT\b|CLAVE ?SAT|OBJETO/i.test(h) || /CLAVE ?PROD(?!UCTO)/i.test(h) && /^\d{8}$/.test(v.trim()) || /^5\d{7}$/.test(v.replace(/\D/g, '')) || isUnitCode(h, v);
 
 export function rowCodes(row: TranscribedRow) {
   const barcodes = new Set<string>(), keys = new Set<string>(), calii = new Set<string>();
