@@ -14,7 +14,7 @@ Receivers photograph a supplier invoice or remission at a hub. The app turns it 
 
 ## The lean design (built in `lean/`)
 
-1. **`lean/transcribe.ts`: one model call per invoice that only copies the printed table.** It returns codes with their column headers, the description, every quantity column with its header, the unit, printed totals, the handwritten mark (check / cross / none / other), and any handwritten count (`handQuantities`, `handDelta`). It makes no product decisions. Settings: Sonnet 5.5, `between_tools`, effort low, all photos of the invoice in one request.
+1. **`lean/transcribe.ts`: one model call per invoice that only copies the printed table.** It returns codes with their column headers, the description, every quantity column with its header, the unit, printed totals, the handwritten mark (check / cross / none / other), and any handwritten count (`handQuantities`, `handDelta`). It makes no product decisions. Settings: Sonnet 5.5, `between_tools`, effort low, all photos of the invoice in one request, `max_tokens` 32000 (Dec 2: 8000 cut long invoices off mid-JSON, e.g. a 5-page Sigma at MH Cumbres and the 3–9 page CH acuses; "Leer otra vez" just paid for the same failure).
 2. **`lean/match.ts`: deterministic code, no cost.**
    - Supplier = the catalog supplier whose barcodes/SKUs explain the most rows.
    - Identity order: barcode → supplier SKU (that supplier first, then the whole catalog, because distributors like Alpura deliver other brands) → SKU Calii printed on the invoice (ABC123, e.g. Sabropollo "COD:ROC211"; Dec 1) → saved mapping → description *candidates*. A description match never auto-selects a product. A code cell holding several codes ("50112000 (CC17003)", "A/B") is tried piece by piece.

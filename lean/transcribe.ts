@@ -96,7 +96,8 @@ export const PRICES: Record<string, [number, number]> = {
   'claude-haiku-5-5': [0.10, 0.50],
 };
 
-export function buildRequest(model: string, images: ImageInput[], maxTokens = 8000) {
+// 8000 cut off long invoices mid-JSON (Sigma 5 pages, CH acuses of 3–9 pages). Only written tokens are billed.
+export function buildRequest(model: string, images: ImageInput[], maxTokens = 32000) {
   const content: any[] = [];
   images.forEach((img, i) => {
     content.push({ type: 'text', text: `Photo ${i + 1} of ${images.length}` });
