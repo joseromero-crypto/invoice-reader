@@ -272,19 +272,65 @@ function byProvenCase(v: number, size: number, item: CatalogItem | null): { q: n
 }
 // CH Guadalupe formats of the same thing: Empacados "AJO EN POLVO 10/70 GR" and Pinsa "24/135 G" (unit CAJA),
 // Europastry "Croissant (24u)" (XBX-Cajas), and Wild Foods "45g 16U DISPLAY", where the display is the case itself.
+// CH Guadalupe, Dec 2: the unit cell or the quantity cell often names the case size itself. Marinter "Caja 12 XBX",
+// Preferred Popcorn "CJA12" and "CAJA4-17PZ" (4 × 17), Kool Farming "CAJA 12 PZAS", Comercial Hispana "C/U 12pzs";
+// Susalia's quantity cell "1.0000 Caja de 12". 63 rows, every one equal to Masterview's caja factor when the product is right.
+const SIZE_UNIT = '(?:ml|g|gr|grs|gramos|oz|kg|l|lt|lts)';
+function cellCaseSize(row: TranscribedRow): number | null {
+  const u = fold(row.unit ?? '').trim();
+  const m = u.match(/^(?:caja|cajas|cja|cjs|cj)\s*(?:de\s+|con\s+)?(\d+)(?:\s*-\s*(\d+))?\s*(?:pz|pzs|pza|pzas|piezas|xbx)?$/)
+    ?? u.match(/^c\/u\s*(\d+)\s*(?:pz|pzs|pza|pzas|piezas)$/);
+  if (m) { const n = +m[1] * (m[2] ? +m[2] : 1); return n > 1 ? n : null; }
+  for (const q of row.quantities ?? []) {
+    const c = fold(q ?? '').match(/\b(?:caja|cajas|cja)\s+(?:de|con)\s+(\d+)\b/);
+    if (c && +c[1] > 1) return +c[1];
+  }
+  return null;
+}
+const caseWord = (row: TranscribedRow) => caseUnit(row.unit) || /^(CJ[AS]?|BULTO)$/i.test(row.unit?.trim() ?? '')
+  || /\b(caja|cajas|charola|cja|exhibidor)\b/.test(fold(row.description ?? ''));
 export function printedCaseSize(row: TranscribedRow): number | null {
   const d = fold(row.description ?? '');
   const display = d.match(/(?<![\d.,])(\d+)\s*u\s+display\b/);
   if (display) return +display[1];
+  const cell = cellCaseSize(row);
+  if (cell) return cell;
   // The case word can be in the unit or in the description: Pinsa prints unit "EA" on "CAJA ATUN DOLORES AGUA AF 36 - 133 GR"
   // and "CHAROLA ATUN ... 24-135 GR", and bills cajas (Nov 25: 255 printed, 8,676 cans received = Σ cajas × N).
-  if (!caseUnit(row.unit) && !/\b(caja|cajas|charola|cja|exhibidor)\b/.test(d)) return null;
-  const m = d.match(/^\s*(\d+)\s*\/\s*\d/) ?? d.match(/(?<![\d.,\/-])(\d+)\s*[\/-]\s*\d+(?:[.,]\d+)?\s*(?:g|gr|grs|gramos|ml|oz|kg|l|lt|lts)\b/) ?? d.match(/\(\s*(\d+)\s*u\s*\)/);
+  if (!caseWord(row)) return null;
+  const m = d.match(/^\s*(\d+)\s*\/\s*\d/) ?? d.match(new RegExp(`(?<![\\d.,\\/-])(\\d+)\\s*[\\/-]\\s*\\d+(?:[.,]\\d+)?\\s*${SIZE_UNIT}\\b`)) ?? d.match(/\(\s*(\d+)\s*u\s*\)/)
+    // Count × size and size × count: Kerrygold "200gx10", Pepsico "146GRX15X1"; SCJ "175g/4", Ziploc "15ct/12".
+    // Not "36mL/38g": a number with a unit after it is another size.
+    ?? d.match(COUNT_BY_SIZE)
+    ?? d.match(new RegExp(`\\d\\s*(?:${SIZE_UNIT}|ct)\\s*[x\\/]\\s*(\\d+)(?![\\d.,]|\\s*${SIZE_UNIT}(?![a-z]))`))
+    // Absormex bultos "PH ELITE 12R 200HD 4/12" (4 packs of 12 rolls), "3/32s"; servilletas "200HD X9". The first number of a
+    // plain N/M is the case count; the caller still needs it to equal Masterview's factor.
+    ?? d.match(/(?<![\d.,\/:])(\d{1,3})\s*\/\s*\d{1,3}(?:[.,]\d+)?(?![\d.,\/])/) ?? d.match(/\bx\s*(\d{1,3})\s*$/)
+    // Preferred Popcorn "CAJA/12", "CAJA CON 12 PZ", "CAJA 12"; T2S "CAMPBELL'SCJ12/680", "CJ 15 PZ".
+    ?? d.match(new RegExp(`(?:\\bcaja|\\bcja|cj)\\s*(?:\\/|con|de)?\\s*(\\d+)(?![\\d.,]|\\s*${SIZE_UNIT}\\b)`));
   return m && +m[1] > 1 ? +m[1] : null;
 }
+// A blank Unidad de compra with "Peso neto o piezas" = N counts too when the row prints a case of exactly N (T2S "CJ12/680"
+// on Prego, Masterview 12 and no unit; La Moderna "20/200G", 20): the case word, the printed count and the catalog agree.
+// Count × size names a multi-unit by itself: Deoleo "BERTOLLI EV VT 12x0.500L" (unit "UV"), "CAR V.E. PET 24x100ml". Without a
+// case word it only proves a case that equals Masterview's factor, under a unit that doesn't say pieces; it never raises a
+// doubt on its own ("DANETTE FLAN 200G (2X100G)" is one item of two cups).
+const COUNT_BY_SIZE = new RegExp(`(?<![\\d.,])(\\d+)\\s*x\\s*\\d+(?:[.,]\\d+)?\\s*${SIZE_UNIT}(?![a-z])`);
+function multiUnitSize(row: TranscribedRow): number | null {
+  if (pieceUnit(row.unit)) return null;
+  const m = fold(row.description ?? '').match(COUNT_BY_SIZE);
+  return m && +m[1] > 1 ? +m[1] : null;
+}
+// Decasa's Empaque "18/4/120" (18 packs of 4 bars), "4/6/200" (4 × 6 talcos), "36/2/100": cases of A, or of A × B single items,
+// depending on what the Masterview item is. Either can prove a case, only by equalling Masterview's factor.
+function nestedCaseSizes(row: TranscribedRow): number[] {
+  if (!caseWord(row)) return [];
+  const m = fold(row.description ?? '').match(/(?<![\d.,\/:])(\d{1,3})\s*\/\s*(\d{1,3})\s*\/\s*\d+(?:[.,]\d+)?(?![\d.,\/])/);
+  return m ? [+m[1], +m[1] * +m[2]].filter(n => n > 1) : [];
+}
 function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
-  const n = item?.perPurchaseUnit, size = printedCaseSize(row);
-  return !!n && n > 1 && size === n && /caja/i.test(item!.purchaseUnit);
+  const n = item?.perPurchaseUnit, sizes = [printedCaseSize(row) ?? multiUnitSize(row), ...nestedCaseSizes(row)];
+  return !!n && n > 1 && sizes.includes(n) && (/caja/i.test(item!.purchaseUnit) || !item!.purchaseUnit.trim());
 }
 
 // Billed by weight only (Sabropollo "KGS/PZA" 6.06, Maroa/HyH unit KG, Guerreros KILOS): Retool may count that item in
@@ -347,6 +393,7 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
   if (!item) return pieceUnit(row.unit) && !inCases
     ? { q: v, basis: `${v} ${row.unit}`, ok: true }
     : { q: null, basis: `${cols[oi] ?? 'cantidad'} ${v} (elige el producto para convertir)`, ok: false };
+  if (proven && !item.purchaseUnit.trim() && n && n > 1) return { q: v * n, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón; Masterview: ${n} piezas, sin unidad de compra)`, ok: true, packs: true };
   if (!item.purchaseUnit || (itemByCase && !n)) return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: 'el catálogo no tiene unidad de compra/piezas por caja' };
   // The invoice says this row is a case of N that the catalog doesn't explain: never ok on the printed number alone.
   // A count that is the Masterview item's own pack ("45g 5U DISPLAY" = Wild Foods bars (5-pack)) is the item, not a case of it.
@@ -354,7 +401,8 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
   if (!itemByCase || n === 1) return saysCase
     ? { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `la factura dice caja de ${saysCase}: ¿${v} piezas o ${v} cajas (= ${v * saysCase} pz)? El catálogo compra por ${item.purchaseUnit || 'pieza'}` }
     : { q: v, basis: `${cols[oi]} ${v} (catálogo: 1 ${item.purchaseUnit || 'pieza'} = 1)`, ok: true };
-  if (proven) return { q: v * n!, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón)`, ok: true };
+  // Cajas × Masterview's own factor is already in Retool units, packs included (Decasa "12/2" Colgate 2x1: 2 cajas = 24 packs).
+  if (proven) return { q: v * n!, basis: `${v} cajas × ${n} pz/caja (impreso en el renglón)`, ok: true, packs: true };
   if (!inCases && pieceUnit(row.unit) && !saysCase) return { q: v, basis: `${v} ${row.unit}`, ok: true };
   if (saysCase) return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `la factura dice caja de ${saysCase} y el catálogo caja de ${n}: ¿${v} piezas o ${v} cajas?` };
   return { q: v, basis: `${cols[oi]} ${v}`, ok: false, note: `¿${v} piezas o ${v} cajas (= ${v * n!} pz)? El catálogo compra por caja de ${n}` };
@@ -416,8 +464,10 @@ function shiftedRows(rows: TranscribedRow[], cols: string[], items: (CatalogItem
 // ---------- marks ----------
 // What a repeated mark looks like in a read: the same highlighter comes back as "code highlighted in yellow" or
 // "yellow highlighter on code", and as mark "other" or "none", from one read to the next.
-function markKind(row: TranscribedRow): string | null {
-  const note = fold(row.note ?? '').trim();
+// firstClause: the repeated mark is what the note says first; a row that adds more ("purple scribble mark beside code; purple
+// line through quantity area", Qualtia RK 234165) still counts toward the page's mark, and stops on its own extra note.
+function markKind(row: TranscribedRow, firstClause = false): string | null {
+  const whole = fold(row.note ?? '').trim(), note = firstClause ? whole.split(';')[0].trim() : whole;
   if (row.mark === 'check' || row.mark === 'cross' || !note || /\d|\bno\b|falt|devuel|rechaz/.test(note)) return null;
   if (/highlight|yellow|marcatexto|resaltad|amarill/.test(note)) return 'highlight';
   if (/dash|line|stroke|guion|raya/.test(note)) return 'dash';
@@ -430,7 +480,7 @@ function markKind(row: TranscribedRow): string | null {
 // an unticked page: the noted rows stop on their own note, the others don't stop for "sin palomita".
 function pageMarks(rows: TranscribedRow[]): { neutral: Set<string>; unmarked: boolean; allCrossed: boolean } {
   const open = rows.filter(r => r.mark !== 'cross'), kinds = new Map<string, number>();
-  for (const r of open) { const k = markKind(r); if (k) kinds.set(k, (kinds.get(k) ?? 0) + 1); }
+  for (const r of open) { const k = markKind(r, true); if (k) kinds.set(k, (kinds.get(k) ?? 0) + 1); }
   const neutral = [...kinds].filter(([k, n]) => n >= 2 && (n === open.length || (['dash', 'highlight'].includes(k) && n * 2 >= open.length))).map(([k]) => k);
   const marked = open.filter(r => r.mark !== 'none');
   const unmarked = open.length >= 2 && !marked.some(r => r.mark === 'check') && marked.length * 4 <= open.length;
@@ -624,7 +674,18 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     if (!item && (own[0]?.score ?? 0) < 0.5) candidates = [...own.slice(0, 2), ...rank(allTokens).filter(c => !own.some(o => o.id === c.id))].slice(0, 3);
     for (const c of bcHits.length > 1 ? bcHits : skuHits.length > 1 ? skuHits : []) candidates.unshift(candidate(c, 1));
     const disputed = mapped && mapped.id !== item?.id ? [mapped] : [];
-    candidates = [...held, ...away, ...sameBarcode, ...disputed].map(c => candidate(c, 1)).concat(candidates).filter((c, k, a) => a.findIndex(x => x.id === c.id) === k);
+    // A printed code one digit away from this supplier's own code, on a product the description also names: a misread of faded
+    // print or a typo in SKU Proveedor (Grupo Ibarra dot-matrix "22040" CREMA DE AVELLANA NUTELLA = 22060 Nutella 350g). Never
+    // an exact match: one digit is also how a supplier tells two products apart (Bokados 2782 Bokachito, 2792 Bokados Mix), so
+    // it only leads the suggestions, with the reason, and only when the names agree.
+    const nearCode = item || bcHits.length || skuHits.length || !supplier ? [] : pool.filter(it => {
+      const sk = normCode(it.supplierSku);
+      if (sk.length < 3 || !keys.some(k => k.length >= 3 && k !== sk && oneEdit(k, sk) && (k.length === sk.length || Math.min(k.length, sk.length) >= 4))) return false;
+      const n = withTokens(it)[1];
+      return n.some(tk => similarity(desc, tk) >= 0.5 && sharesWord(desc, tk));
+    });
+    for (const c of nearCode) reasons.push(`la clave ${keys.find(k => oneEdit(k, normCode(c.supplierSku)))} difiere en un carácter de ${c.supplierSku} (${c.name}) en Masterview: confirma el producto`);
+    candidates = [...held, ...away, ...sameBarcode, ...disputed, ...nearCode].map(c => candidate(c, 1)).concat(candidates).filter((c, k, a) => a.findIndex(x => x.id === c.id) === k);
     if (!item && !away.length && !held.length) reasons.push(candidates.length ? 'elegir producto (sin código coincidente)' : 'producto no encontrado en catálogo');
 
     const gap = !barcodes.length && !keys.length ? 'Sin código en la factura'

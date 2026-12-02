@@ -486,6 +486,72 @@ describe('the invoice proves or contradicts its own unit (CH Guadalupe sheet, No
   });
 });
 
+describe('case sizes printed elsewhere on the row (CH Guadalupe, Dec 2)', () => {
+  const p = (r: Partial<TranscribedRow>, it: Partial<CatalogItem> = {}) =>
+    match(doc(['Cant'], [row({ codes: [{ header: 'EAN', value: '7501000000017' }], quantities: ['3'], ...r })]), [item({ barcodes: ['7501000000017'], supplier: 'X', ...it })]).proposals[0];
+  it('the unit cell names the case: "Caja 12 XBX", "CJA12", "C/U 12pzs", "CAJA4-17PZ"', () => {
+    expect(p({ unit: 'Caja 12 XBX' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ unit: 'CJA12' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ unit: 'C/U 12pzs' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ unit: 'CAJA4-17PZ' }, { perPurchaseUnit: 68 })).toMatchObject({ quantity: 204, status: 'ok' });
+    expect(p({ unit: 'CAJA 12 PZAS' }, { perPurchaseUnit: 42 })).toMatchObject({ quantity: 3, status: 'review' }); // disagrees with Masterview
+  });
+  it('the quantity cell names the case (Susalia "1.0000 Caja de 12")', () => {
+    expect(p({ quantities: ['3.0000 Caja de 12'], unit: 'XBX' })).toMatchObject({ quantity: 36, status: 'ok' });
+  });
+  it('count × size, size × count and size / count in the description, under a case unit', () => {
+    expect(p({ description: 'DORITOS NACHO HBSF2 146GRX12X1', unit: 'Caja' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'Gld Arsl Lemon Fresh 400ml/12 MX', unit: 'XBX-MCS' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'Zplc Slider Stor Qt 15ct/12 MX', unit: 'XBX-MCS' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'SLIMPOP 110g LIMON CAJA/12', unit: 'XBX' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: "PREGO TRADICIONAL CAMPBELL'SCJ12/680", unit: 'XBX' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'Pato FDiscs ST BrisaMar 36mL/38g 12 MX', unit: 'XBX-MCS' })).toMatchObject({ quantity: 3, status: 'review' });
+  });
+  it('count × size proves a case without a case word, but never under a pieces unit and never raises a doubt by itself', () => {
+    expect(p({ description: 'BERTOLLI EV VT 12x0.500L MEX', unit: 'UV' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'BERTOLLI EV VT 12x0.500L MEX', unit: 'PZA' })).toMatchObject({ quantity: 3 }); // pieces unit: not converted
+    expect(p({ description: 'DANETTE FLAN VAINILLA 200G (2X100G)' }, { purchaseUnit: 'Pieza', perPurchaseUnit: 1 })).toMatchObject({ quantity: 3, status: 'ok' });
+  });
+  it('Decasa Empaque: A/size, A/B/size (A or A × B), decimals; and a blank Unidad de compra with the same number', () => {
+    expect(p({ description: 'DET LIQ AXION LIMON | Empaque 12/900', unit: 'CJS' })).toMatchObject({ quantity: 36, status: 'ok' });
+    expect(p({ description: 'SUAV SUAVITEL | Empaque 4/4.8', unit: 'CJS' }, { perPurchaseUnit: 4 })).toMatchObject({ quantity: 12, status: 'ok' });
+    expect(p({ description: 'TOC PALMOLIVE | Empaque 18/4/120', unit: 'CJS' }, { perPurchaseUnit: 18 })).toMatchObject({ quantity: 54, status: 'ok' });
+    expect(p({ description: 'TALCO MENNEN AZUL | Empaque 4/6/200', unit: 'CJS' }, { perPurchaseUnit: 24 })).toMatchObject({ quantity: 72, status: 'ok' });
+    expect(p({ description: 'TALCO MENNEN AZUL | Empaque 4/6/200', unit: 'CJS' }, { perPurchaseUnit: 12 })).toMatchObject({ quantity: 3, status: 'review' });
+    expect(p({ description: 'PASTA ESTRELLA LA MODERNA 20/200 G', unit: 'CAJA' }, { purchaseUnit: '', perPurchaseUnit: 20 })).toMatchObject({ quantity: 60, status: 'ok' });
+    expect(p({ description: 'PASTA ESTRELLA LA MODERNA', unit: 'CAJA' }, { purchaseUnit: '', perPurchaseUnit: 20 })).toMatchObject({ quantity: 3, status: 'review' });
+  });
+  it('a long number before a slash is not a case (Erma "Lotes: 31608636/12-nov.-2027")', () => {
+    expect(p({ description: 'CORRUGADO MINI PIZZA PEPPERONI 108 PZ Lotes: 31608636/12-nov.-2027/6', unit: 'CAJA' }, { perPurchaseUnit: 1 })).toMatchObject({ quantity: 3, status: 'ok' });
+  });
+});
+
+describe('a code one character off this supplier\'s own code (Grupo Ibarra dot-matrix, Dec 2)', () => {
+  const items = [item({ id: 'nut', name: 'Crema de avellana Nutella 350g', supplier: 'Grupo Ibarra', supplierSku: '22060' }), item({ id: 'mix', name: 'Bokados Mix 85g', supplier: 'Grupo Ibarra', supplierSku: '22040' }),
+    item({ id: 'x', name: 'Sal La Fina 1kg', supplier: 'Grupo Ibarra', supplierSku: '29687' }), item({ id: 'y', name: 'Atún en agua Tuny 75g', supplier: 'Grupo Ibarra', supplierSku: '41000' })];
+  const r = (code: string, description: string) => row({ codes: [{ header: 'CLAVE', value: code }], description, quantities: ['2'], unit: 'CJA' });
+  it('leads the suggestions when the description agrees, never as an exact match', () => {
+    const [a, b] = match({ ...doc(['CANTIDAD'], [r('22050', 'CREMA DE AVELLANA NUTELLA 350 GR.'), r('29887', 'SAL LA FINA BOTE 1 KG.'), r('41000', 'ATUN EN AGUA TUNY POUCH 75 GR.')]), supplier: 'GRUPO IBARRA' }, items).proposals;
+    expect(a).toMatchObject({ item: null, status: 'review', confident: false });
+    expect(a.candidates[0].id).toBe('nut');
+    expect(a.reasons.join(' ')).toContain('difiere en un carácter de 22060');
+    expect(b.candidates[0].id).toBe('x');
+  });
+  it('is not suggested when the names disagree', () => {
+    const [a] = match({ ...doc(['CANTIDAD'], [r('29688', 'TINTE NUTRISSE RUBIO AZHAR NO.121 PZ.'), r('41000', 'ATUN'), r('22060', 'NUTELLA')]), supplier: 'GRUPO IBARRA' }, items).proposals;
+    expect(a.reasons.join(' ')).not.toContain('difiere en un carácter');
+  });
+});
+
+describe('a repeated mark with extra words on some rows (Qualtia RK 234165, Dec 2)', () => {
+  it('still counts as the page\'s tick; the row with the extra note stops on it', () => {
+    const items = [item({ barcodes: ['7501057720253'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 })];
+    const r = (note: string) => row({ codes: [{ header: 'CODIGO CLIENTE', value: '7501057720253' }], quantities: ['2'], mark: 'other', note });
+    const ps = match(doc(['PIEZAS'], [r('purple scribble mark beside code'), r('purple scribble mark beside code'), r('purple scribble mark beside code; purple line through quantity area')]), items).proposals;
+    expect(ps.map(x => x.status)).toEqual(['ok', 'ok', 'review']);
+  });
+});
+
 describe('quantities slid against the products by a bad photo (Arca DNL 5698057675, MH Guadalupe Nov 30)', () => {
   // The rows as read: from row 2 on, each product got the next row's CAJAS / PIEZAS. TotalPiezas still adds up.
   const read: [string, string, string][] = [
