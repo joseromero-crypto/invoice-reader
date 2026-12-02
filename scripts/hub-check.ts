@@ -55,7 +55,7 @@ const out:string[]=[`# ${HUB} (${city}): catalog check`,'',`${new Date().toISOSt
 const rec={invoices:0,rows:0,both:0,skuOnly:0,gaps:new Map<string,number>()};
 const recSup=new Map<string,{rows:number,noCode:number,missing:number,codes:string[],other:number,qty:number,qWhy:Map<string,number>}>();
 function tally(sup:string,p:Proposal){
- rec.rows++;const v=recSup.get(sup)??{rows:0,noCode:0,missing:0,codes:[],other:0,qty:0,qWhy:new Map()};recSup.set(sup,v);v.rows++;
+ rec.rows++;const v=recSup.get(sup)??{rows:0,noCode:0,missing:0,codes:[] as string[],other:0,qty:0,qWhy:new Map()};recSup.set(sup,v);v.rows++;
  if(p.confident&&p.item){
   if(p.quantityOk)rec.both++;else{rec.skuOnly++;v.qty++;const w=(p.reasons.find(r=>/piezas|cajas|kg|paquete|cantidad|unidad/.test(r))??p.reasons[0]??'?').replace(/[\d.,]+/g,'N').replace(/\(.*$/,'').trim();v.qWhy.set(w,(v.qWhy.get(w)??0)+1);}
   return;

@@ -164,6 +164,7 @@ Calii theme v1 (same as Sorting Hub): white page, grey surfaces, Calii teal #00C
 ```sh
 npm ci && npm run dev                       # app (Node 24)
 npm test                                    # unit tests (tests/lean-match.test.ts covers the lean rules)
+npm run build                               # run before committing: tsc also checks scripts/, and a type error there fails the Netlify deploy (Dec 1–2)
 set -a; . ./.env.local; set +a
 node --experimental-strip-types scripts/lean-bench.ts --run my-try           # paid, ~$0.57
 node --experimental-strip-types scripts/lean-bench.ts --run sonnet-v3 --replay   # free re-score
