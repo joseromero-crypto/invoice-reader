@@ -24,7 +24,7 @@ export function hubForSlug<H extends {name:string}>(hubs:H[],slug:string):H|null
 export interface RecEvent {id:number;tipo:string;hub:string;ts:string;receptor:string|null;detalle:any}
 // A session is real and current when: its id starts with a hub slug we know, it has an 'abrir' event from the last 24 h
 // for that hub, and the last admin delete/reopen isn't a 'borrar' (a reopen after a delete brings it back).
-// hours: how old the 'abrir' may be (24 for uploads; photos allows the list's 7 days, so a late close can still look).
+// hours: how old the 'abrir' may be (24 for uploads; Infinity for photos: mh-recibo's comercial view opens any past invoice, Dec 4).
 export function checkSession<H extends {name:string}>(sessionId:string,events:RecEvent[],hubs:H[],now=Date.now(),hours=SESSION_HOURS):{hub:H;receptor:string|null}{
  const slug=sessionId.split('__')[0]??'',hub=hubForSlug(hubs,slug);
  if(!hub)throw new HttpError(404,'Hub de mh-recibo desconocido.');
@@ -173,10 +173,11 @@ export async function listHub(slug:string,since:string|null){
 }
 
 // "Ver foto": short-lived links to a read's photos, for a real mh-recibo session of the same hub. The read must be that
-// session's own or one not linked anywhere (the ones list offers). Links last 10 minutes; ask again to reopen.
+// session's own or one not linked anywhere (the ones list offers). Links last 10 minutes; ask again to reopen. No age limit
+// (Jose, 2026-12-04): the photos are kept anyway, and comercial reopens old invoices from mh-recibo's calendar.
 export async function photos(sessionId:string,readId:string){
  const db=adminClient(),orgId=await actorOrg(db,recepcionActor());
- const {hub}=await sessionHub(db,orgId,sessionId,LIST_DAYS*24);
+ const {hub}=await sessionHub(db,orgId,sessionId,Infinity);
  const d=check(await db.from('documents').select('id,external_ref,receiving_sessions!inner(hub_id)').eq('org_id',orgId).eq('id',readId).maybeSingle()) as any;
  if(!d||d.receiving_sessions.hub_id!==hub.id||(d.external_ref&&d.external_ref!==sessionId))throw new HttpError(404,'Lectura no encontrada.');
  const pages=check(await db.from('source_pages').select('page_number,object_path').eq('org_id',orgId).eq('document_id',readId).order('page_number'))!;
