@@ -149,6 +149,13 @@ describe('lean match', () => {
     expect(r.proposals.map(p => [p.status, p.quantity])).toEqual([['ok', 30], ['ok', 25]]);
     // Without the total it stays a question (30 piezas or 30 cajas?).
     expect(match(doc(['CANT'], rows), bimbo).proposals[0].status).toBe('review');
+    // A pieces total a few off (one row misread) still says pieces when cajas would be far off; the mismatch stays.
+    const near = match(doc(['CANT'], rows, [{ label: 'PIEZAS EN VENTA', value: '58' }]), bimbo, new Map(), { mode: 'recepcion' });
+    expect(near.proposals.map(p => [p.quantity, p.quantityOk])).toEqual([[30, true], [25, true]]);
+    expect(near.totalsOk).toBe(false);
+    // Too far off (> 10%), or closer to the cajas reading: still a question.
+    expect(match(doc(['CANT'], rows, [{ label: 'PIEZAS EN VENTA', value: '70' }]), bimbo, new Map(), { mode: 'recepcion' }).proposals[0].quantityOk).toBe(false);
+    expect(match(doc(['CANT'], rows, [{ label: 'PIEZAS EN VENTA', value: '275' }]), bimbo, new Map(), { mode: 'recepcion' }).proposals[0].quantityOk).toBe(false);
   });
 
   it('ignores a short code that only matches unrelated products of other suppliers (Coca-Cola Light "14")', () => {

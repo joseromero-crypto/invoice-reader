@@ -742,7 +742,25 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     const total = (t.printedTotals ?? []).find(x => /PIEZ|PZA/i.test(x.label) && !/CAJ/i.test(x.label) && num(x.value) === pieces);
     return total && pieces !== plain ? { sizes, total } : null;
   })();
-  const proposals = casesProof ? propose(casesProof.sizes) : first;
+  // A pieces total a few off the plain sum (one row misread or missed) still says the column counts pieces, when reading
+  // the catalog's cajas would land much further from it (Bimbo route tickets, Avícola NX25029 Nov 26: 166 read vs PIEZAS EN
+  // VENTA 160, as cajas 600+; Zapopan Dec 4: 137 vs 145). The mismatch stays a document warning, as before.
+  const piecesNear = (() => {
+    if (casesProof || cols.length !== 1 || isPieceHeader(cols[0]) || isCaseHeader(cols[0])) return null;
+    const printed = rows.map(r => num(r.quantities?.[0]) ?? 0), plain = printed.reduce((a, x) => a + x, 0);
+    const asCases = printed.reduce((a, x, i) => {
+      const it = first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
+      return a + x * (n && n > 1 ? n : 1);
+    }, 0);
+    if (asCases === plain) return null;
+    return (t.printedTotals ?? []).find(x => {
+      const v = num(x.value);
+      return /PIEZ|PZA/i.test(x.label) && !/CAJ/i.test(x.label) && v != null && v > 0
+        && Math.abs(plain - v) <= 0.1 * v && Math.abs(plain - v) < Math.abs(asCases - v);
+    }) ?? null;
+  })();
+  if (piecesNear) cols[0] = `${cols[0]} (piezas: ${piecesNear.label} ${num(piecesNear.value)}, cerca de la suma leída)`;
+  const proposals = casesProof ? propose(casesProof.sizes) : piecesNear ? propose(null) : first;
   // Free sanity check: printed quantity totals vs the sum of each quantity column.
   const warnings: string[] = [];
   const shifted = shiftedRows(rows, cols, proposals.map(p => p.item));
