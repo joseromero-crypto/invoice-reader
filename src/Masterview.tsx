@@ -4,6 +4,7 @@ import {CITY_PRIORITY,cityRank,parseMasterviewFile} from '../shared/catalog';
 import type {MvReport} from '../shared/masterview';
 import {api,SESSION_EXPIRED,supabase} from './lib/supabase';
 import UnmatchedReport from './UnmatchedReport';
+import PhotoReport from './PhotoReport';
 type CityStatus={city:string;rows:number;updated_at:string};
 type Job={id:string;state:'running'|'done'|'failed';error?:string;committed?:boolean;unsure?:boolean};
 type Status={cities:CityStatus[];last:{id:string;uploaded_at:string;uploaded_by:string|null;report:MvReport&{files?:{city:string;rows:number}[]}}|null;job:Job|null};
@@ -82,5 +83,6 @@ export default function Masterview({onClose}:{onClose:()=>void}){
    </>}
   </div>
  <UnmatchedReport/>
+ <PhotoReport/>
  </section>;
 }

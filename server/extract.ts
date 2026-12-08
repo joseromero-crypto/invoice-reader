@@ -4,6 +4,7 @@ import {prepareImage} from '../lean/image.ts';
 import {match} from '../lean/match.ts';
 import {leanRows,isoDate} from './lean-rows.ts';
 import {receptionRecord} from '../lean/reception.ts';
+import {HISTORY,hasQuantityTotal,missingTotal} from '../lean/photo.ts';
 import {asProducts,catalog,cityItems,hubCity} from './workspace';
 import {leanMappings} from './rematch';
 import {requireHub} from './hubs';
@@ -62,6 +63,11 @@ export async function extractJob(request:Request,jobId:string){
  const reception=receptionRecord(t,purpose==='recepcion'?result:match(t,items,mappings,{mode:'recepcion'}),items);
  const supplier=result.supplier??t.supplier,reference=t.documentRef,warnings=[...result.warnings];
  if(read.error)warnings.push(`Lectura incompleta (${read.error}). Revisa que estén todos los renglones.`);
+ // No quantity total from a supplier that almost always prints one: the photo likely stops before the end (lean/photo.ts).
+ if(result.supplier&&!hasQuantityTotal(t.printedTotals)){
+  const history=check(await db.from('extraction_jobs').select('totals:raw_result->transcription->printedTotals').eq('org_id',orgId).eq('status','complete').eq('raw_result->>matchedSupplier',result.supplier).neq('id',job.id).order('created_at',{ascending:false}).limit(HISTORY))??[];
+  const missing=missingTotal(result.supplier,t.printedTotals,(Array.isArray(history)?history:[]).map((h:any)=>h.totals));if(missing)warnings.push(missing);
+ }
  // A reception read of the same invoice isn't a captured one: duplicates are only looked for among captura reads.
  if(reference&&supplier&&purpose==='captura'){const duplicates=check(await db.from('documents').select('id,receiving_sessions!inner(hub_id)').eq('org_id',orgId).eq('receiving_sessions.hub_id',receiving.hub_id).eq('purpose','captura').eq('supplier',supplier).eq('reference',reference).neq('id',document.id))!;if(duplicates.length)warnings.push('Posible factura duplicada: proveedor y referencia ya registrados en este hub.');}
  // finish_extraction copies supplier/reference/date/warnings from p_raw onto the document.

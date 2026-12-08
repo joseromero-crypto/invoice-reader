@@ -5,11 +5,13 @@ import {citySlug} from '../../shared/catalog';
 import {latestCsv,readImports,readJob,writeJob} from '../../server/masterview';
 import {cityStatus} from '../../shared/masterview';
 import {unmatchedReport} from '../../server/unmatched';
+import {photoReport} from '../../server/photos';
 const STALE_JOB=15*60000;
 const Input=z.discriminatedUnion('action',[
  z.object({action:z.literal('status')}),
  z.object({action:z.literal('job')}),
  z.object({action:z.literal('unmatched')}),
+ z.object({action:z.literal('photos')}),
  z.object({action:z.literal('prepare'),cities:z.array(z.string().trim().min(1).max(80)).min(1).max(8)}),
  z.object({action:z.literal('start'),paths:z.array(z.string().max(200)).min(1).max(8),confirmDrop:z.boolean()}),
  z.object({action:z.literal('publish')}),
@@ -29,6 +31,7 @@ export default async function handler(request:Request){try{
  return Response.json({cities:list,last:last?{...last,uploaded_by:email}:null,job});
  }
  if(b.action==='unmatched')return Response.json(await unmatchedReport(db,orgId));
+ if(b.action==='photos')return Response.json(await photoReport(db,orgId));
  // Files go straight from the browser to a private path; the import moves them to latest.csv only if it succeeds.
  if(b.action==='prepare'){
  await running();
