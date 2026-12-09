@@ -657,3 +657,18 @@ describe('description suggestions for rows with no code (CH Guadalupe, Dec 1)', 
     expect(twice.proposals[0].item).toBeNull();
   });
 });
+
+describe('a quantity of 0 is never sure (D&D, CH Guadalupe Dec 9)', () => {
+  // "Cant 40 | Cja 2 | Pza 0": the Pza column is the loose pieces left over, and reading it gave 44 rows of 0, all marked sure.
+  const ac = item({ id: 'activia', name: 'Activia fresa 225g', supplier: 'Danone', supplierSku: '180174', purchaseUnit: 'Pieza', perPurchaseUnit: 1 });
+  it('sends a 0 to review in both modes, but not a crossed-out row', () => {
+    const t = doc(['Cant', 'Cja', 'Pza'], [row({ codes: [{ header: 'Clave', value: '180174' }], quantities: ['40', '2', '0'], unit: 'PZA' })]);
+    for (const mode of ['captura', 'recepcion'] as const) {
+      const p = match(t, [ac], undefined, { mode }).proposals[0];
+      expect(p).toMatchObject({ quantity: 0, quantityOk: false, status: 'review' });
+      expect(p.reasons).toContain('la factura dice 0: confirma la cantidad');
+    }
+    const crossed = match(doc(['PIEZAS'], [row({ codes: [{ header: 'Clave', value: '180174' }], quantities: ['0'], mark: 'cross' })]), [ac]).proposals[0];
+    expect(crossed.reasons).not.toContain('la factura dice 0: confirma la cantidad');
+  });
+});

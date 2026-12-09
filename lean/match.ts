@@ -706,7 +706,11 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     // is unsure only when the invoice can't tell packs from pieces.
     const pk = q0.ok ? packNote(item, q0.q, !!q0.packs) : null;
     if (pk) reasons.push(pk.note);
-    const q = pk && !pk.ok ? { ...q0, ok: false } : q0;
+    // 0 on a row that isn't crossed out is never sure, whatever column it came from: a listed product almost always
+    // arrived (D&D Dec 9: "Cant 40 | Cja 2 | Pza 0" read from the loose-pieces column gave 44 rows of 0, all marked sure).
+    const zero = q0.ok && q0.q === 0 && row.mark !== 'cross';
+    if (zero) reasons.push('la factura dice 0: confirma la cantidad');
+    const q = (pk && !pk.ok) || zero ? { ...q0, ok: false } : q0;
 
     let status: Proposal['status'];
     const quantityOk = q.ok && q.q != null;
