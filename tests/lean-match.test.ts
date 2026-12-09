@@ -41,7 +41,7 @@ describe('packs', () => {
   it('Arca "12 MPK": CAJAS 3 / PIEZAS 36 of a 12-pack is 3 for Retool, and asks a person', () => {
     const r = match(doc(['CAJAS', 'PIEZAS'], [arca('1192', ['3.000', '36']), arca('2442', ['5.000', '60']), arca('1190', ['1.000', '24'])]), packs);
     expect(r.proposals[0]).toMatchObject({ quantity: 3, status: 'review', quantityOk: true });
-    expect(r.proposals[0].reasons).toContain('paquete de 12: Retool cuenta 3 paquetes (36 piezas)');
+    expect(r.proposals[0].reasons).toContain('paquete de 12: Retool cuenta 3 paquetes');
     expect(r.proposals[1]).toMatchObject({ quantity: 5, status: 'review' });
     expect(r.proposals[2]).toMatchObject({ quantity: 24, status: 'ok' }); // single cans: supplier packs are ignored
   });
@@ -49,7 +49,7 @@ describe('packs', () => {
   it('a pieces-only number on a pack that could be either is unsure', () => {
     const r = match(doc(['PIEZAS'], [row({ codes: [{ header: 'CLAVE', value: '1192' }], quantities: ['36'] })]), packs, new Map(), { mode: 'recepcion' });
     expect(r.proposals[0]).toMatchObject({ quantity: 36, quantityOk: false, confident: true });
-    expect(r.proposals[0].reasons).toContain('paquete de 12: ¿36 paquetes o 3 paquetes (36 piezas)?');
+    expect(r.proposals[0].reasons).toContain('paquete de 12: ¿36 paquetes o 3 paquetes? (la factura imprime 36)');
   });
 
   it('contents items convert only on proof, with no question; the catalog factor wins when it explains the numbers', () => {
@@ -61,8 +61,13 @@ describe('packs', () => {
   it('the mh-recibo record says how Retool counts it', () => {
     const t = doc(['CAJAS', 'PIEZAS'], [arca('1192', ['3.000', '36']), arca('1190', ['1.000', '24'])]);
     const rec = receptionRecord(t, match(t, packs, new Map(), { mode: 'recepcion' }), packs);
-    expect(rec.rows[0]).toMatchObject({ piezas: 3, packKind: 'pack', packSize: 12, retoolUnit: 'paquete', piezasSueltas: 36, quantityOk: true, confident: true });
-    expect(rec.rows[1]).toMatchObject({ piezas: 24, packKind: null, retoolUnit: 'pieza', piezasSueltas: null });
+    expect(rec.rows[0]).toMatchObject({ piezas: 3, packKind: 'pack', packSize: 12, retoolUnit: 'paquete', facturaImprime: null, quantityOk: true, confident: true });
+    expect(rec.rows[1]).toMatchObject({ piezas: 24, packKind: null, retoolUnit: 'pieza', facturaImprime: null });
+    // Cajas of 24 proven by the pieces total: 2 cajas = 4 paquetes de 12. The invoice's own 2 is quoted, never 48 piezas.
+    const t2 = doc(['CANTIDAD'], [row({ codes: [{ header: 'CLAVE', value: '1192' }], description: 'COCA COLA 355ML 24 PK', quantities: ['2'] })], [{ label: 'Total de piezas', value: '48' }]);
+    const rec2 = receptionRecord(t2, match(t2, packs, new Map(), { mode: 'recepcion' }), packs);
+    expect(rec2.rows[0]).toMatchObject({ piezas: 4, retoolUnit: 'paquete', facturaImprime: 2 });
+    expect(rec2.rows[0].notes.join(' ')).not.toMatch(/48|piezas\)/);
   });
 });
 
@@ -320,7 +325,7 @@ describe('lean match', () => {
         sourceRow: 1, photo: 1, sku: 'S', productName: 'Agua mineral Topo Chico 600ml', matchedBy: 'supplierSku', confident: true, piezas: 60, quantityOk: true,
         printedCodes: [topo, { header: 'CVEPROD', value: '50202310' }], printedDescription: 'AGUA MINERAL 600ML',
         printedQuantities: [{ header: 'CAJAS', value: '5' }, { header: 'PIEZAS', value: '60' }], printedUnit: null, candidates: [], notes: [],
-        matchKeys: ['1152', '7501055300000'], packKind: null, packSize: null, retoolUnit: 'pieza', piezasSueltas: null,
+        matchKeys: ['1152', '7501055300000'], packKind: null, packSize: null, retoolUnit: 'pieza', facturaImprime: null,
       });
       expect(rec.rows[1]).toMatchObject({ sourceRow: 2, sku: null, productName: null, matchedBy: null, confident: false, piezas: null, quantityOk: false });
       expect(rec.rows[1].candidates[0]).toEqual({ sku: 'S', name: 'Agua mineral Topo Chico 600ml', score: expect.any(Number), barcodes: ['7501055300000'], supplierSku: '1152' });

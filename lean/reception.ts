@@ -6,7 +6,7 @@
 // zeros from all-digit codes (normCode in lean/match.ts). mh-recibo links a row to an OC line when normCode(codigo) or
 // normCode(sku_marca) is in matchKeys. Fiscal codes (CVEPROD / Clave Prod. Serv. / 5xxxxxxx) are never in matchKeys.
 
-import { normCode, packOf, rowCodes, type CatalogItem, type MatchResult } from './match.ts';
+import { normCode, num, packOf, rowCodes, type CatalogItem, type MatchResult } from './match.ts';
 import type { Transcription } from './transcribe.ts';
 
 export const RECEPTION_CONTRACT = 1;
@@ -28,11 +28,12 @@ export interface ReceptionRow {
   notes: string[];                                     // Spanish, one per reason
   matchKeys: string[];                                 // printed non-fiscal codes + the confident product's Masterview barcodes and SKU Proveedor, normalized
   // How Retool counts the product (packOf in lean/match.ts, from the Masterview name). piezas is always in Retool units:
-  // a "(12-pack)" billed as CAJAS 3 / PIEZAS 36 is piezas 3, piezasSueltas 36. Null when no product is confident.
+  // a "(12-pack)" billed as CAJAS 3 / PIEZAS 36 is piezas 3. One pack is one piece (Jose, Dec 8): loose pieces (pack × N)
+  // are never computed. Null when no product is confident.
   packKind: 'pack' | 'contenido' | null;               // pack: N-pack, mh-recibo asks packs vs pieces; contenido: Npz / caja 18pz, no question
   packSize: number | null;                             // N units inside one Retool unit
   retoolUnit: 'paquete' | 'pieza' | null;              // 'paquete' only for packKind 'pack'
-  piezasSueltas: number | null;                        // piezas × packSize, for the small note under the pack count
+  facturaImprime: number | null;                       // pack rows: what the invoice printed when no printed number is piezas ("3 paquetes (la factura imprime 36)")
 }
 
 const codesOf = (it: CatalogItem | undefined) => ({
@@ -70,7 +71,11 @@ export function receptionRows(t: Transcription, result: MatchResult, catalog: Ca
       packKind: pack?.kind ?? null,
       packSize: pack?.n ?? null,
       retoolUnit: !sure ? null : pack?.kind === 'pack' ? 'paquete' : 'pieza',
-      piezasSueltas: pack && p.quantity != null ? p.quantity * pack.n : null,
+      facturaImprime: (() => {
+        if (!pack || p.quantity == null) return null;
+        const printed = (p.row.quantities ?? []).map(v => num(v)).filter((v): v is number => v != null);
+        return printed.length && !printed.includes(p.quantity) ? printed[0] : null;
+      })(),
     };
   });
 }

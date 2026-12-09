@@ -183,7 +183,7 @@ function similarity(a: Set<string>, b: Set<string>) {
 const nameTokens = new WeakMap<CatalogItem, Set<string>[]>();
 
 // ---------- quantities ----------
-const num = (s: string | null | undefined) => {
+export const num = (s: string | null | undefined) => {
   if (s == null) return null; const m = String(s).replace(/,/g, '').match(/-?\d+(?:\.\d+)?/); return m ? parseFloat(m[0]) : null;
 };
 // What one Retool unit holds, read from the Masterview name. Retool counts the item, so a "(12-pack)" is 1 even
@@ -202,13 +202,14 @@ export function packOf(name: string | null | undefined): PackInfo | null {
   if (inside && +inside[1] > 1) return { n: +inside[1], kind: 'contenido' };
   return null;
 }
-// The safety question for N-pack rows: what Retool gets, and what that is in loose pieces.
+// The safety question for N-pack rows, in packs only: one pack is one piece in Retool (Jose, Dec 8), so loose pieces
+// (pack × N) are never shown. A pieces-only invoice gets its own number quoted as printed.
 export function packNote(item: CatalogItem | null, q: number | null, converted: boolean): { note: string; ok: boolean } | null {
   const p = packOf(item?.name);
   if (!p || p.kind !== 'pack' || q == null) return null;
-  if (converted || q % p.n !== 0 || q === 0) return { note: `paquete de ${p.n}: Retool cuenta ${q} paquete${q === 1 ? '' : 's'} (${q * p.n} piezas)`, ok: true };
+  if (converted || q % p.n !== 0 || q === 0) return { note: `paquete de ${p.n}: Retool cuenta ${q} paquete${q === 1 ? '' : 's'}`, ok: true };
   // A pieces-only invoice can't tell 36 packs from 36 cans: a person decides.
-  return { note: `paquete de ${p.n}: ¿${q} paquetes o ${q / p.n} paquete${q / p.n === 1 ? '' : 's'} (${q} piezas)?`, ok: false };
+  return { note: `paquete de ${p.n}: ¿${q} paquetes o ${q / p.n} paquete${q / p.n === 1 ? '' : 's'}? (la factura imprime ${q})`, ok: false };
 }
 
 // Arca Guadalajara prints CAJAS / BOTELLAS where Arca Monterrey prints CAJAS / PIEZAS.
@@ -263,8 +264,8 @@ function byProvenCase(v: number, size: number, item: CatalogItem | null): { q: n
   if (!item) return { q: pz, basis, ok: false, note: basis };
   const pack = packOf(item.name);
   if (pack && pack.n > 1) return pz % pack.n === 0
-    ? { q: pz / pack.n, basis: `${basis} = ${pz / pack.n} × ${pack.n}`, ok: true, packs: pack.kind === 'pack' }
-    : { q: pz, basis, ok: false, note: `${pz} piezas no son paquetes completos de ${pack.n}` };
+    ? { q: pz / pack.n, basis: pack.kind === 'pack' ? `${v} caja${v === 1 ? '' : 's'} = ${pz / pack.n} paquete${pz / pack.n === 1 ? '' : 's'} de ${pack.n} (cuadra con el total impreso)` : `${basis} = ${pz / pack.n} × ${pack.n}`, ok: true, packs: pack.kind === 'pack' }
+    : { q: pz, basis, ok: false, note: `la factura no da paquetes completos de ${pack.n}: revisa la cantidad` };
   const n = /caja/i.test(item.purchaseUnit) ? item.perPurchaseUnit : null;
   // The total proves the invoice's size; a catalog that disagrees is shown to a person (FEMSA Ades "3PK", catálogo caja de 12).
   if (n && n > 1 && n !== size) return { q: pz, basis, ok: false, note: `la factura trae cajas de ${size} (cuadra con el total impreso); el catálogo dice caja de ${n}` };
@@ -378,8 +379,8 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
     // catalog's own factor doesn't already explain the numbers (Chonchi flautas (12pz) come Caja × 12 bags).
     const pack = packOf(item?.name), cj = ci >= 0 ? vals[ci]! : null;
     if (pack && cj != null && Math.abs(cj * pack.n - pz) < 1e-6 && !(itemByCase && n && Math.abs(cj * n - pz) < 1e-6) && (!n || n === 1)) {
-      const what = pack.kind === 'pack' ? `paquete${cj === 1 ? '' : 's'} de ${pack.n}` : `× ${pack.n} pz`;
-      return { q: cj, basis: `${cols[ci]} ${cj} = ${cj} ${what} (${cols[pi]} ${pz} son piezas sueltas)`, ok: true, packs: true };
+      const what = pack.kind === 'pack' ? `paquete${cj === 1 ? '' : 's'} de ${pack.n}` : `en Retool`;
+      return { q: cj, basis: `${cols[ci]} ${cj} = ${cj} ${what} (la factura también imprime ${cols[pi]} ${pz})`, ok: true, packs: true };
     }
     if (ci >= 0 && itemByCase && n && Math.abs(vals[ci]! * n - pz) > 1e-6)
       return { q: pz, basis: `${cols[pi]} ${pz}`, ok: false, note: `${cols[ci]} ${vals[ci]} × ${n} pz/caja = ${vals[ci]! * n}, pero ${cols[pi]} dice ${pz}` };

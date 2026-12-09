@@ -12,9 +12,9 @@ const transcribed=(r:Row)=>Array.isArray(r.sourceDetails?.codes)?r.sourceDetails
 // Same rules as lean/match.ts: a different product can change cajas × piezas por caja.
 function quantityFor(r:Row,product:Product|null){const t=transcribed(r);if(!t||!r.columns)return null;return quantity(t,r.columns,product&&toItem(product),false,r.caseSize);}
 function piecesFor(r:Row,product:Product|null){return quantityFor(r,product)?.q??null;}
-// An N-pack counts as one in Retool: say it next to the number, with the loose pieces muted.
+// An N-pack counts as one in Retool (one pack is one piece): say it in packs, never as loose pieces.
 function PackHint({product,pieces}:{product:Product|null;pieces:string}){const p=packOf(product?.name);if(!p||p.kind!=='pack')return null;const q=/^\d+$/.test(pieces.trim())?Number(pieces):null;
- return <small className="lean-pack">{q===null?`Retool cuenta paquetes de ${p.n}`:<><strong>{q} paquete{q===1?'':'s'}</strong> · {q*p.n} piezas</>}</small>;}
+ return <small className="lean-pack">{q===null?`Retool cuenta paquetes de ${p.n}`:<strong>{q} paquete{q===1?'':'s'} de {p.n}</strong>}</small>;}
 const fold=(s:string)=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const City=({p}:{p:Product})=><>{p.otherCity&&<span className="c-tag c-tag--ink lean-city">Otra ciudad ({p.otherCity})</span>}{p.purchasingOff&&<span className="c-tag c-tag--ink lean-city">Compras deshabilitadas</span>}</>;
 function ProductPicker({value,candidates,products,disabled,onChange,big=false}:{value:Product|null;candidates:Product[];products:Product[];disabled:boolean;onChange:(p:Product)=>void;big?:boolean}){

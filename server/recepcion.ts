@@ -1,4 +1,6 @@
 import {createHmac,createHash,timingSafeEqual} from 'node:crypto';
+import {photoReport} from './photos';
+import {PROBLEM_LABELS} from '../lean/photo.ts';
 import type {SupabaseClient} from '@supabase/supabase-js';
 import {match} from '../lean/match.ts';
 import {RECEPTION_CONTRACT,receptionRows} from '../lean/reception.ts';
@@ -104,10 +106,10 @@ export async function submit(request:Request,sessionId:string,documentId:string)
 }
 
 // Captura scans read before Nov 17 have no reception record: their rows are built here, like old reads.
-// A read is rebuilt when it's done and has no rows or rows saved before matchKeys, packKind or photo existed (free: saved
+// A read is rebuilt when it's done and has no rows or rows saved before matchKeys, packKind, photo or facturaImprime existed (free: saved
 // transcription + current catalog). Not written back.
 async function withMatchKeys(db:SupabaseClient,orgId:string,reads:any[]){
- const stale=reads.filter(r=>r.status==='done'&&(!r.rows.length||r.rows.some((row:any)=>!Array.isArray(row.matchKeys)||!('packKind' in row)||!('photo' in row))));if(!stale.length)return reads;
+ const stale=reads.filter(r=>r.status==='done'&&(!r.rows.length||r.rows.some((row:any)=>!Array.isArray(row.matchKeys)||!('packKind' in row)||!('photo' in row)||!('facturaImprime' in row))));if(!stale.length)return reads;
  const jobs=check(await db.from('extraction_jobs').select('document_id,raw_result').eq('org_id',orgId).in('document_id',stale.map(r=>r.read_id)))!;
  const mappingsFor=new Map<string,any>();
  for(const read of stale){
@@ -190,4 +192,10 @@ export async function photos(sessionId:string,readId:string){
 export async function sinCoincidencia(){
  const db=adminClient(),orgId=await actorOrg(db,recepcionActor()),report=await unmatchedReport(db,orgId);
  return {generado:new Date().toISOString(),rows:unmatchedJson(report.rows)};
+}
+
+// «Fotos con problemas» for mh-recibo's admin view (server/photos.ts), read-only, same shape as the old Masterview card.
+export async function fotosProblemas(){
+ const db=adminClient(),orgId=await actorOrg(db,recepcionActor()),report=await photoReport(db,orgId);
+ return {generado:new Date().toISOString(),since:report.since,days:report.days,labels:PROBLEM_LABELS,groups:report.groups,issues:report.issues};
 }

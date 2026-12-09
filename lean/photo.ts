@@ -28,7 +28,7 @@ export function missingTotal(supplier: string | null, totals: Totals, history: T
   return `${MISSING_TOTAL} de la factura${usual ? ` ("${usual}")` : ''}: ${supplier} casi siempre lo imprime al final. Puede faltar el final del ticket o una página: vuelve a tomar la foto completa, hasta el final.`;
 }
 
-// «Fotos con problemas» (Masterview screen): every upload in the window, counted per hub and per person, so the pattern
+// «Fotos con problemas» (mh-recibo's admin view, recepcion action fotosProblemas): every upload in the window, counted per hub and per person, so the pattern
 // shows. Recomputed from the saved reads every time, so reads from before the warning existed count too.
 export interface PhotoRead {
   at: string; hub: string; who: string | null; supplier: string | null; reference: string | null;
@@ -70,8 +70,3 @@ export function photoProblems(reads: PhotoRead[], since: string) {
   return { groups: [...groups.values()].sort((a, b) => b.withProblems - a.withProblems || a.hub.localeCompare(b.hub) || a.who.localeCompare(b.who)), issues };
 }
 
-export function photoTable(issues: PhotoIssue[]): string[][] {
-  return [['Fecha', 'Hub', 'Quién', 'Proveedor', 'Folio', 'Problema'],
-    ...issues.map(i => [i.at.slice(0, 10), i.hub, i.who, i.supplier, i.reference, i.problems.map(p => PROBLEM_LABELS[p]).join(' / ')])];
-}
-export const PHOTO_SHEET = { sheet: 'Fotos con problemas', widths: [12, 18, 24, 26, 22, 40], numbers: [] as number[] };
