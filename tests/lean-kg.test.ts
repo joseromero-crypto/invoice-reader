@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { match, quantity, unitWeightKg, type CatalogItem } from '../lean/match.ts';
+import { catalogItem, match, quantity, unitWeightKg, type CatalogItem } from '../lean/match.ts';
 import type { Transcription, TranscribedRow } from '../lean/transcribe.ts';
 
 const item = (o: Partial<CatalogItem>): CatalogItem => ({ id: '1', name: 'x', sku: 'S', supplier: 'Sabropollo', supplierSku: '', barcodes: [], purchaseUnit: 'Pieza', perPurchaseUnit: 1, ...o });
@@ -34,6 +34,16 @@ describe('billed by kg (Nov 30)', () => {
   it('uses printed units and never asks when the row also prints them (Bafar UNIDADES + KILOS)', () => {
     const q = quantity(row({ quantities: ['9.000', '1.800'] }), ['UNIDADES', 'KILOS'], item({ name: 'Chorizo de pavo Sabori 200g' }));
     expect(q).toMatchObject({ q: 9, ok: true });
+  });
+
+  it('takes the kilos when Masterview counts the item in kg (CAFISON, Calii Unit kg; OCs in Kg)', () => {
+    const bistec = item({ id: 'bi', sku: 'ARR111', name: 'Bistec especial de res Campo Regio 500g', supplier: 'CAFISON', supplierSku: '668', purchaseUnit: 'Caja', byWeight: true });
+    const t = doc(['CANTIDAD'], [row({ codes: [{ header: 'CODIGO', value: '0668' }], description: 'BISTEC 500 GR (PAQ) CAFISON', quantities: ['15.4'], unit: 'KG' })]);
+    const r = match(t, [bistec], new Map());
+    expect(r.proposals[0]).toMatchObject({ quantity: 15.4, quantityOk: true, status: 'ok' });
+    expect(r.proposals[0].reasons.join()).not.toMatch(/piezas/);
+    expect(catalogItem({ id: '1', Item: 'x', 'Calii Unit': 'kg' }).byWeight).toBe(true);
+    expect(catalogItem({ id: '1', Item: 'x', 'Calii Unit': 'pz' }).byWeight).toBeUndefined();
   });
 
   it('leaves piece invoices alone', () => {

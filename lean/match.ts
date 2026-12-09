@@ -20,6 +20,7 @@ export interface CatalogItem {
   aliases?: string[];    // the Item text in other cities, for description candidates
   otherCity?: string;    // this entry is that city's row, not the hub's: a candidate, never auto-selected
   purchasingOff?: boolean; // "Deshabilitar compras" in this city: still matchable by code, last among suggestions
+  byWeight?: boolean;    // Calii Unit kg: Retool counts this item in kilos (CAFISON, Maroa, Sabropollo pechuga)
 }
 
 export interface Candidate { id: string; name: string; sku: string; score: number; otherCity?: string; purchasingOff?: boolean }
@@ -69,6 +70,7 @@ export function catalogItem(r: Record<string, unknown>): CatalogItem {
     purchaseUnit: clean(r['Unidad de compra']),
     perPurchaseUnit: Number.isFinite(n) && n > 0 ? n : null,
     ...(/^(true|s[ií]|1)$/i.test(clean(r['Deshabilitar compras'])) ? { purchasingOff: true } : {}),
+    ...(/^kgs?$/i.test(clean(r['Calii Unit'])) ? { byWeight: true } : {}),
   };
 }
 
@@ -334,10 +336,10 @@ function packPrinted(row: TranscribedRow, item: CatalogItem | null) {
   return !!n && n > 1 && sizes.includes(n) && (/caja/i.test(item!.purchaseUnit) || !item!.purchaseUnit.trim());
 }
 
-// Billed by weight only (Sabropollo "KGS/PZA" 6.06, Maroa/HyH unit KG, Guerreros KILOS): Retool may count that item in
-// kg (Sabropollo pechuga, Maroa: OC in Kg) or in pieces (Sabropollo molida: OC 12 Pz, billed 6.06 kg). The invoice
-// can't tell, so a person always decides; the weight in the product name gives a piece estimate. A row that also
-// prints units (Bafar UNIDADES + KILOS) uses the units and never asks. 15 of 2,721 saved rows on Nov 30.
+// Billed by weight only (Sabropollo "KGS/PZA" 6.06, Maroa/HyH unit KG, Guerreros KILOS). Masterview's Calii Unit says
+// how Retool counts the item: kg (CAFISON, Maroa, Sabropollo pechuga; every OC line for those items is in Kg, 90 of 90 on
+// Dec 9) takes the kilos as printed; pieces (Sabropollo molida: OC 12 Pz, billed 6.06 kg) or no product asks, with a
+// piece estimate from the weight in the name. A row that also prints units (Bafar UNIDADES + KILOS) uses the units.
 const kgHeader = (h: string) => /\bKGS?\b|KILO/i.test(h);
 const kgUnit = (u: string | null) => !!u && /^(KGS?|KGM|KILO(GRAMO)?S?)\b/i.test(u.trim());
 export function unitWeightKg(name: string | null | undefined): number | null {
@@ -346,13 +348,14 @@ export function unitWeightKg(name: string | null | undefined): number | null {
   const w = parseFloat(m[1].replace(',', '.')) / (/^k/.test(m[2]) ? 1 : 1000);
   return w > 0 ? w : null;
 }
-function byKg(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null): { q: number; basis: string; ok: false; note: string } | null {
+function byKg(row: TranscribedRow, cols: string[], vals: (number | null)[], item: CatalogItem | null): { q: number; basis: string; ok: boolean; note?: string } | null {
   const used = vals.flatMap((v, i) => v == null ? [] : [i]);
   if (!used.length) return null;
   const weightOnly = used.every(i => kgHeader(cols[i] ?? ''))
     || (kgUnit(row.unit) && used.every(i => !kgHeader(cols[i] ?? '') ? !isPieceHeader(cols[i] ?? '') && !isCaseHeader(cols[i] ?? '') && !/UNID/i.test(cols[i] ?? '') : true));
   if (!weightOnly) return null;
   const v = vals[used[0]]!, w = unitWeightKg(item?.name), est = w ? Math.round(v / w) : 0;
+  if (item?.byWeight) return { q: v, basis: `${v} kg (Retool cuenta este producto en kg)`, ok: true };
   const note = !item ? `facturado en kg (${v} kg): elige el producto y confirma si Retool lo cuenta en kg o en piezas`
     : est >= 1 ? `facturado en kg: ¿${v} kg o ${est} pieza${est === 1 ? '' : 's'} (${v} kg ÷ ${+(w! * 1000).toFixed(0)} g)?`
     : `facturado en kg: ¿${v} kg o piezas?`;

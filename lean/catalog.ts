@@ -15,7 +15,7 @@ export const MATCH_CITY = 'Monterrey';
 // describe a unit, so a row that names a different unit than the base row keeps its own (empty) pieces.
 export function asCatalogItem(p: any, cityRow: any = p.city_row): CatalogItem {
   const rows: any[] = p.city_rows ?? [cityRow];
-  const read = (c: any) => catalogItem({ ...p.raw, ...c.raw, sku: p.sku });
+  const read = (c: any) => catalogItem({ ...p.raw, ...c.raw, sku: p.sku, 'Calii Unit': p.calii_unit ?? p.raw?.['Calii Unit'] });
   const own = read(cityRow), base = read(rows.find(c => c.city === p.base_city) ?? cityRow);
   const sameUnit = !own.purchaseUnit || own.purchaseUnit === base.purchaseUnit;
   const aliases = [...new Set(rows.map(c => c.name))].filter(n => n !== cityRow.name);

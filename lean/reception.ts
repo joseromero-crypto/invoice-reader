@@ -32,7 +32,7 @@ export interface ReceptionRow {
   // are never computed. Null when no product is confident.
   packKind: 'pack' | 'contenido' | null;               // pack: N-pack, mh-recibo asks packs vs pieces; contenido: Npz / caja 18pz, no question
   packSize: number | null;                             // N units inside one Retool unit
-  retoolUnit: 'paquete' | 'pieza' | null;              // 'paquete' only for packKind 'pack'
+  retoolUnit: 'paquete' | 'pieza' | 'kg' | null;       // 'paquete' only for packKind 'pack'; 'kg' when Calii Unit is kg
   facturaImprime: number | null;                       // pack rows: what the invoice printed when no printed number is piezas ("3 paquetes (la factura imprime 36)")
 }
 
@@ -70,7 +70,7 @@ export function receptionRows(t: Transcription, result: MatchResult, catalog: Ca
       matchKeys,
       packKind: pack?.kind ?? null,
       packSize: pack?.n ?? null,
-      retoolUnit: !sure ? null : pack?.kind === 'pack' ? 'paquete' : 'pieza',
+      retoolUnit: !sure ? null : p.item?.byWeight ? 'kg' : pack?.kind === 'pack' ? 'paquete' : 'pieza',
       facturaImprime: (() => {
         if (!pack || p.quantity == null) return null;
         const printed = (p.row.quantities ?? []).map(v => num(v)).filter((v): v is number => v != null);
