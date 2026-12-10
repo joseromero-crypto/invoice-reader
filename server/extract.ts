@@ -10,7 +10,7 @@ import {leanMappings} from './rematch';
 import {requireHub} from './hubs';
 import {limits} from './config';
 import {adminClient,authorize,check,HttpError} from './auth';
-import {recepcionActor,signedWorker} from './recepcion';
+import {chosenSupplier,recepcionActor,signedWorker} from './recepcion';
 // Failures the receiver can't fix by retrying: no credit on the Anthropic account, or a bad/revoked key.
 export const NO_CREDIT='Error de lectura, favor de capturar directo en Retool y contactar a José para cargar créditos a la aplicación.';
 export function readFailure(error:string|null){
@@ -58,9 +58,11 @@ export async function extractJob(request:Request,jobId:string){
  const {city,rawProducts}=await loading,products=asProducts(rawProducts,city);
  // Reception reads (documents.purpose) use printed numbers only and give a product only when sure of it; mh-recibo reads raw.reception.
  const purpose=document.purpose==='recepcion'?'recepcion':'captura';
- const items=cityItems(rawProducts,city),mappings=await leanMappings(db,orgId,rawProducts),result=match(t,items,mappings,{mode:purpose});
+ // A read sent from mh-recibo: the supplier the receiver chose is the invoice's supplier (never a guess from one code).
+ const chosen=await chosenSupplier(db,document.external_ref);
+ const items=cityItems(rawProducts,city),mappings=await leanMappings(db,orgId,rawProducts),result=match(t,items,mappings,{mode:purpose,supplier:chosen});
  // Every read saves the reception record (captura ones too, matched again in reception mode, free) so mh-recibo can offer it.
- const reception=receptionRecord(t,purpose==='recepcion'?result:match(t,items,mappings,{mode:'recepcion'}),items);
+ const reception=receptionRecord(t,purpose==='recepcion'?result:match(t,items,mappings,{mode:'recepcion',supplier:chosen}),items);
  const supplier=result.supplier??t.supplier,reference=t.documentRef,warnings=[...result.warnings];
  if(read.error)warnings.push(`Lectura incompleta (${read.error}). Revisa que estén todos los renglones.`);
  // No quantity total from a supplier that almost always prints one: the photo likely stops before the end (lean/photo.ts).

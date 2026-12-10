@@ -51,7 +51,10 @@ export interface MatchResult {
 // recepcion: the clean invoice scanned on arrival and never confirmed here (mh-recibo reads it). Printed numbers only,
 // marks ignored, nothing excluded, and a product is given only when `confident`; otherwise item is null and the
 // tentative product leads the candidates.
-export interface MatchOptions { mode?: 'captura' | 'recepcion' }
+// supplier: the supplier the receiver chose in mh-recibo (rec_events 'abrir' detalle.proveedor, the Masterview name). It is the
+// invoice's supplier, full stop: codes that point to another supplier only add a warning that asks, they never replace it
+// (Dec 10, CH Guadalupe Mr Tofu 7877: T2S had 2 of its 6 codes, won the vote and made two Beyond Meat rows "sure" La Costeña).
+export interface MatchOptions { mode?: 'captura' | 'recepcion'; supplier?: string | null }
 
 // Confirmed supplier code → Calii id mappings learned from past receipts (key: `${supplier}|${code}`).
 export type Mappings = Map<string, string>;
@@ -598,12 +601,22 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     return { votes, need: Math.max(2, Math.ceil(described / 2)) };
   };
   const byCode = vote({ barcode: byBarcode, sku: skuGlobal });
-  let supplier = byCode ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
-  if (!byCode && rows.length && !rows.some((_, i) => codes[i].keys.length || codes[i].barcodes.length)) {
+  // The receiver's choice, as Masterview spells it. mh-recibo's "Bacomsa" is Masterview's "Bacomsa Res" and "Bacomsa Pollo":
+  // with no exact name, every supplier named "<choice> …" belongs to it, and the codes say which one (for the mapping key).
+  const family = new Set<string>();
+  if (opts.supplier?.trim()) {
+    const want = fold(opts.supplier).trim(), names = [...new Set(catalog.map(c => c.supplier))];
+    for (const n of names) if (fold(n).trim() === want) family.add(n);
+    if (!family.size) for (const n of names) if (fold(n).trim().startsWith(want + ' ')) family.add(n);
+  }
+  const most = (set: Set<string>) => [...set].sort((a, b) => local.filter(c => c.supplier === b).length - local.filter(c => c.supplier === a).length)[0];
+  const chosen = !opts.supplier?.trim() ? null : !family.size ? opts.supplier.trim() : byCode && family.has(byCode) ? byCode : most(family);
+  let supplier = chosen ?? byCode ?? printedName(local) ?? vote(everywhere) ?? printedName(catalog);
+  if (!chosen && !byCode && rows.length && !rows.some((_, i) => codes[i].keys.length || codes[i].barcodes.length)) {
     const { votes, need } = describedBy(), [top] = [...votes.entries()].sort((a, b) => b[1] - a[1]);
     if (top && top[0] !== supplier && top[1] >= need && top[1] > (supplier ? votes.get(supplier) ?? 0 : 0)) supplier = top[0];
   }
-  const pool = supplier ? local.filter(c => c.supplier === supplier) : local;
+  const pool = family.size ? local.filter(c => family.has(c.supplier)) : supplier ? local.filter(c => c.supplier === supplier) : local;
   const bySku = index(pool).sku;
   const poolTokens = pool.map(withTokens);
   // Description candidates also cover products the hub's city doesn't have, once each.
@@ -790,6 +803,11 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       p.quantityOk = false; p.status = 'review';
       if (!p.reasons.some(r => r.includes(' pz/caja = '))) p.reasons.push(note); // quantity() may have said it already
     }
+  }
+  // Codes of another supplier only ask when they cost a row its product (Bimbo tickets carry Marinela barcodes: still sure, no question).
+  if (chosen && byCode && byCode !== chosen && !family.has(byCode)) {
+    const n = proposals.filter((p, i) => !p.confident && (codes[i].barcodes.some(b => (byBarcode.get(b) ?? []).some(it => it.supplier === byCode)) || codes[i].keys.some(k => !shared.has(k) && (skuGlobal.get(k) ?? []).some(it => it.supplier === byCode)))).length;
+    if (n) warnings.push(`Elegiste ${chosen}, pero ${n} ${n === 1 ? 'renglón tiene un código' : 'renglones tienen códigos'} de ${byCode} en Masterview. Si la factura sí es de ${chosen}, sigue con ${chosen}; si no, revisa que sea la factura correcta.`);
   }
   if (sharedBarcodes.size) warnings.push(`El código de barras ${[...sharedBarcodes].join(', ')} se leyó en renglones de productos distintos: revisa que los códigos de los renglones siguientes no estén recorridos.`);
   let totalsOk: boolean | null = null;

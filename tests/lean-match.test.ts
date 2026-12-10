@@ -686,3 +686,65 @@ describe('a quantity of 0 is never sure (D&D, CH Guadalupe Dec 9)', () => {
     }
   });
 });
+
+describe('the supplier the receiver chose in mh-recibo is the supplier (Mr Tofu 7877, CH Guadalupe Dec 10)', () => {
+  // Mr Tofu printed its own codes 575 and 434; T2S has them for two La Costeña items, won the code vote and made two
+  // Beyond Meat rows "sure" as Elote and Salsa arriera. The receiver had chosen Mr Tofu and the header said MR.TOFU.
+  const cat = [
+    item({ id: 'elote', name: 'Elote dorado en granos La Costeña 220g', supplier: 'T2S', supplierSku: '575', purchaseUnit: 'Caja', perPurchaseUnit: 24 }),
+    item({ id: 'salsa', name: 'Salsa arriera La Costeña 475g', supplier: 'T2S', supplierSku: '434', purchaseUnit: 'Caja', perPurchaseUnit: 12 }),
+    item({ id: 'balls', name: 'Albóndigas veganas Beyond Meat 290g', supplier: 'Mr Tofu', supplierSku: '6434', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'brat', name: 'Salchicha vegana original Beyond Meat 400g', supplier: 'Mr Tofu', supplierSku: 'IIQ', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'mila', name: 'Milanesas de seitan veganas Soi-Yah! 500g', supplier: 'Mr Tofu', supplierSku: '672', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+  ];
+  const c = (v: string) => [{ header: 'Producto', value: '50192702' }, { header: 'No Identificación', value: v }];
+  const t: Transcription = { ...doc(['Cantidad'], [
+    row({ codes: c('575'), description: 'BEYOND MEAT - BEYOND MEATBALLS', quantities: ['37'], unit: 'H87 - PIEZA' }),
+    row({ codes: c('28'), description: 'COLPAC - DESHEBRADA', quantities: ['40'], unit: 'H87 - PIEZA' }),
+    row({ codes: c('672'), description: 'COLPAC - MILANESA DE SEITAN', quantities: ['67'], unit: 'H87 - PIEZA' }),
+    row({ codes: c('434'), description: 'BEYOND MEAT - BEYOND BRAT ORIGINAL SAUSAGE', quantities: ['30'], unit: 'H87 - PIEZA' }),
+  ]), supplier: 'QWARE CONSULTING (MR.TOFU)' };
+
+  it('without a choice, the code vote still decides (Invoice Reader on its own: unchanged)', () => {
+    expect(match(t, cat, undefined, { mode: 'recepcion' }).supplier).toBe('T2S');
+  });
+  it('with the choice, never another supplier\'s product as sure; its own code is sure; the disagreement is asked', () => {
+    for (const mode of ['captura', 'recepcion'] as const) {
+      const r = match(t, cat, undefined, { mode, supplier: 'mr tofu' });
+      expect(r.supplier).toBe('Mr Tofu');
+      expect(r.proposals.map(p => p.item?.id ?? null)).toEqual([null, null, 'mila', null]);
+      expect(r.proposals.map(p => p.confident)).toEqual([false, false, true, false]);
+      expect(r.proposals[0].candidates[0]?.id).toBe('balls');
+      expect(r.proposals[3].candidates[0]?.id).toBe('brat');
+      expect(r.warnings).toContain('Elegiste Mr Tofu, pero 2 renglones tienen códigos de T2S en Masterview. Si la factura sí es de Mr Tofu, sigue con Mr Tofu; si no, revisa que sea la factura correcta.');
+    }
+  });
+  it('mappings are looked up under the chosen supplier', () => {
+    const r = match(t, cat, new Map([['Mr Tofu|28', 'mila']]), { mode: 'captura', supplier: 'Mr Tofu' });
+    expect(r.proposals[1]).toMatchObject({ matchedBy: 'mapping', status: 'review' });
+    expect(r.proposals[1].item?.id).toBe('mila');
+  });
+});
+
+describe('mh-recibo supplier names that cover several Masterview suppliers', () => {
+  const cat = [
+    item({ id: 'arr', name: 'Hamburguesas de arrachera Bachoco 904g', supplier: 'Bacomsa Res', supplierSku: '101', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'pol', name: 'Pechuga de pollo Bachoco 1kg', supplier: 'Bacomsa Pollo', supplierSku: '201', purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'mar', name: 'Pingüinos Marinela 80g', supplier: 'Marinela', barcodes: ['7501000112345'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'mar2', name: 'Gansito Marinela 50g', supplier: 'Marinela', barcodes: ['7501000154321'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+    item({ id: 'pan', name: 'Pan blanco Bimbo 680g', supplier: 'Bimbo', barcodes: ['7501000100000'], purchaseUnit: 'Pieza', perPurchaseUnit: 1 }),
+  ];
+  it('"Bacomsa" is Bacomsa Res and Bacomsa Pollo: their codes stay sure', () => {
+    const t = doc(['CANT'], [row({ codes: [{ header: 'Clave', value: '101' }], description: 'HAMBURGUESA ARRACHERA 904 GRS', quantities: ['12'] }), row({ codes: [{ header: 'Clave', value: '201' }], description: 'PECHUGA POLLO 1KG', quantities: ['3'] })]);
+    const r = match(t, cat, undefined, { mode: 'recepcion', supplier: 'Bacomsa' });
+    expect(r.proposals.map(p => [p.item?.id, p.confident])).toEqual([['arr', true], ['pol', true]]);
+    expect(r.warnings.filter(w => w.startsWith('Elegiste'))).toEqual([]);
+  });
+  it('another supplier\'s barcodes that still find the product don\'t ask (Bimbo ticket with Marinela products)', () => {
+    const t = doc(['PIEZAS'], [row({ codes: [{ header: 'EAN', value: '7501000112345' }], description: 'PINGUINOS', quantities: ['6'] }), row({ codes: [{ header: 'EAN', value: '7501000154321' }], description: 'GANSITO', quantities: ['4'] })]);
+    const r = match(t, cat, undefined, { mode: 'recepcion', supplier: 'Bimbo' });
+    expect(r.supplier).toBe('Bimbo');
+    expect(r.proposals.every(p => p.confident)).toBe(true);
+    expect(r.warnings.filter(w => w.startsWith('Elegiste'))).toEqual([]);
+  });
+});

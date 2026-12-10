@@ -65,6 +65,13 @@ async function sessionHub(db:SupabaseClient,orgId:string,sessionId:string,hours=
  const hubs=check(await db.from('hubs').select('id,name').eq('org_id',orgId).eq('active',true))!;
  return checkSession(sessionId,events,hubs,Date.now(),hours);
 }
+// The supplier the receiver chose when opening the reception in mh-recibo ('abrir' detalle.proveedor, Masterview's name).
+// match() treats it as the invoice's supplier (MatchOptions.supplier). Null for reads not made from an mh-recibo session.
+export async function chosenSupplier(db:SupabaseClient,sessionId:string|null|undefined):Promise<string|null>{
+ if(!sessionId)return null;
+ const e=check(await db.from('rec_events').select('detalle').eq('session_id',sessionId).eq('tipo','abrir').order('id',{ascending:false}).limit(1).maybeSingle()) as any;
+ const p=e?.detalle?.proveedor;return typeof p==='string'&&p.trim()?p.trim():null;
+}
 const pagePath=(orgId:string,documentId:string,n:number)=>`${orgId}/${documentId}/page-${n}`;
 const isPhoto=(b:Buffer)=>(b[0]===0xff&&b[1]===0xd8)||(b[0]===0x89&&b[1]===0x50&&b[2]===0x4e&&b[3]===0x47)||(b.subarray(0,4).toString('latin1')==='RIFF'&&b.subarray(8,12).toString('latin1')==='WEBP');
 
@@ -117,7 +124,7 @@ async function withMatchKeys(db:SupabaseClient,orgId:string,reads:any[]){
   const city=await hubCity(db,read.hub_id);
   if(!mappingsFor.has(String(city))){const raw=await catalog(db,city);mappingsFor.set(String(city),{items:cityItems(raw,city),mappings:await leanMappings(db,orgId,raw)});}
   const {items,mappings}=mappingsFor.get(String(city));
-  read.rows=receptionRows(t,match(t,items,mappings,{mode:'recepcion'}),items);
+  read.rows=receptionRows(t,match(t,items,mappings,{mode:'recepcion',supplier:await chosenSupplier(db,read.external_ref)}),items);
  }
  return reads;
 }
@@ -199,7 +206,8 @@ export async function elegir(sessionId:string,readId:string,sourceRow:number,sku
  const job=check(await db.from('extraction_jobs').select('raw_result').eq('org_id',orgId).eq('document_id',readId).eq('status','complete').maybeSingle()) as any;
  const t=job?.raw_result?.transcription as Transcription|undefined;if(!t?.rows?.[sourceRow-1])throw new HttpError(404,'Renglón no encontrado.');
  const product=check(await db.from('mv_products').select('id').eq('sku',sku.trim().toUpperCase()).maybeSingle()) as any;if(!product)throw new HttpError(404,'SKU no encontrado en Masterview.');
- const supplier=String(job.raw_result.matchedSupplier??t.supplier??'').trim(),keys=supplier?pickKeys(t,sourceRow-1):[];
+ // The receiver's chosen supplier first: reads saved before Dec 10 may carry a wrong guess (Mr Tofu 7877 → T2S).
+ const supplier=String((await chosenSupplier(db,d.external_ref))??job.raw_result.matchedSupplier??t.supplier??'').trim(),keys=supplier?pickKeys(t,sourceRow-1):[];
  const sure=(job.raw_result.reception?.rows??[]).find((r:any)=>r.sourceRow===sourceRow);
  if(!keys.length||(sure?.confident&&sure.sku===sku.trim().toUpperCase()))return {saved:false,keys:[]};
  check(await db.from('supplier_mappings').upsert(keys.map(k=>({org_id:orgId,supplier,supplier_sku:k,mv_product_id:product.id,confirmed_by:actor,confirmed_at:new Date().toISOString()})),{onConflict:'org_id,supplier,supplier_sku'}));
