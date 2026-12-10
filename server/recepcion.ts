@@ -2,7 +2,7 @@ import {createHmac,createHash,timingSafeEqual} from 'node:crypto';
 import {photoReport} from './photos';
 import {PROBLEM_LABELS} from '../lean/photo.ts';
 import type {SupabaseClient} from '@supabase/supabase-js';
-import {match} from '../lean/match.ts';
+import {match,pickKeys} from '../lean/match.ts';
 import {RECEPTION_CONTRACT,receptionRows} from '../lean/reception.ts';
 import type {Transcription} from '../lean/transcribe.ts';
 import {adminClient,check,HttpError} from './auth';
@@ -186,6 +186,24 @@ export async function photos(sessionId:string,readId:string){
  if(!pages.length)return {photos:[]};
  const signed=check(await db.storage.from('invoices').createSignedUrls(pages.map(p=>p.object_path),600))!;
  return {photos:pages.map((p,i)=>({page:p.page_number,url:signed[i]?.signedUrl??null})).filter(p=>p.url)};
+}
+
+// A receiver picked or corrected the product on an invoice line in mh-recibo: remember it like a pick in the review
+// screen (supplier + the row's codes, else its description). Like every mapping it only pre-fills a suggestion on the
+// next read (first candidate in recepción) and never makes a row sure. Same session/read checks as photos.
+export async function elegir(sessionId:string,readId:string,sourceRow:number,sku:string){
+ const db=adminClient(),actor=recepcionActor(),orgId=await actorOrg(db,actor);
+ const {hub}=await sessionHub(db,orgId,sessionId,Infinity);
+ const d=check(await db.from('documents').select('id,external_ref,receiving_sessions!inner(hub_id)').eq('org_id',orgId).eq('id',readId).maybeSingle()) as any;
+ if(!d||d.receiving_sessions.hub_id!==hub.id||(d.external_ref&&d.external_ref!==sessionId))throw new HttpError(404,'Lectura no encontrada.');
+ const job=check(await db.from('extraction_jobs').select('raw_result').eq('org_id',orgId).eq('document_id',readId).eq('status','complete').maybeSingle()) as any;
+ const t=job?.raw_result?.transcription as Transcription|undefined;if(!t?.rows?.[sourceRow-1])throw new HttpError(404,'Renglón no encontrado.');
+ const product=check(await db.from('mv_products').select('id').eq('sku',sku.trim().toUpperCase()).maybeSingle()) as any;if(!product)throw new HttpError(404,'SKU no encontrado en Masterview.');
+ const supplier=String(job.raw_result.matchedSupplier??t.supplier??'').trim(),keys=supplier?pickKeys(t,sourceRow-1):[];
+ const sure=(job.raw_result.reception?.rows??[]).find((r:any)=>r.sourceRow===sourceRow);
+ if(!keys.length||(sure?.confident&&sure.sku===sku.trim().toUpperCase()))return {saved:false,keys:[]};
+ check(await db.from('supplier_mappings').upsert(keys.map(k=>({org_id:orgId,supplier,supplier_sku:k,mv_product_id:product.id,confirmed_by:actor,confirmed_at:new Date().toISOString()})),{onConflict:'org_id,supplier,supplier_sku'}));
+ return {saved:true,keys};
 }
 
 // «Sin coincidencia» for mh-recibo: the same rows as the Masterview screen's CSV download, read-only.

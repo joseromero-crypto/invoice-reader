@@ -138,6 +138,14 @@ export function mappingKeys(row: TranscribedRow): string[] {
   const c = rowCodes(row), codes = [...new Set([...c.keys, ...c.barcodes])], d = descriptionKey(row.description);
   return codes.length ? codes : d ? [d] : [];
 }
+// Keys for a pick made outside the review screen (mh-recibo): the row's codes, else its description, unless another
+// row of the same invoice prints that description (match() ignores a description key then, so it isn't saved).
+export function pickKeys(t: Transcription, i: number): string[] {
+  const row = t.rows[i]; if (!row) return [];
+  const keys = mappingKeys(row), d = descriptionKey(row.description);
+  const same = (r: TranscribedRow) => fold(r.description ?? '').trim() === fold(row.description ?? '').trim();
+  return keys.length === 1 && keys[0] === d && t.rows.some((r, j) => j !== i && same(r)) ? [] : keys;
+}
 // Supplier name mappings are keyed by: the catalog supplier when detected, else the printed name.
 export const mappingSupplier = (r: MatchResult, t: Transcription) => r.supplier ?? t.supplier?.trim() ?? '';
 
