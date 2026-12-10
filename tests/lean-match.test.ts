@@ -450,7 +450,8 @@ describe('CH Guadalupe formats (Nov 30)', () => {
     expect(one('Croissant Fully Baked (24u)', 'XBX-Cajas')).toMatchObject({ quantity: 48, status: 'ok' });
     expect(one('PRAGNA ESPECIERO AJO EN POLVO 10/70 GR', 'CAJA', 10)).toMatchObject({ quantity: 20, status: 'ok' });
     expect(one('WILD PROTEIN BAR CARAMELO 45g 16U DISPLAY', 'Unidades', 16)).toMatchObject({ quantity: 32, status: 'ok' });
-    expect(one('Croissant Fully Baked (24u)', 'Pieza')).toMatchObject({ quantity: 2, status: 'ok' }); // billed by the piece
+    // A piece unit doesn't prove pieces when the description says a case of the catalog's N (D&D Carlos V "10/17GR" Pza 1 = 1 box of 10).
+    expect(one('Croissant Fully Baked (24u)', 'Pieza')).toMatchObject({ quantity: 2, status: 'review', quantityOk: false });
     expect(one('Croissant Fully Baked (20u)', 'XBX-Cajas')).toMatchObject({ quantity: 2, status: 'review' }); // catalog disagrees
   });
   it('an unlabeled column equal to Cajas × the catalog factor counts pieces (Calii OC copy: Pedido / Cajas)', () => {
@@ -683,6 +684,33 @@ describe('a quantity of 0 is never sure (D&D, CH Guadalupe Dec 9)', () => {
         const ok = match(doc([...cols], [row({ codes: code, quantities: [...q] })]), [ac], undefined, { mode }).proposals[0];
         expect(ok.quantityOk).toBe(true);
       }
+    }
+  });
+});
+
+describe('a count in the description is a question, not a sure number (D&D Carlos V, CH Guadalupe Dec 9)', () => {
+  // "DULCE CARLOS V SIN AZUCAR 10/17GR (8)", Cant 1 | Cja 0 | Pza 1: one box of 10 bars arrived (OC 10 Pz). D&D's clave
+  // 07-0199 isn't SKU Proveedor (Masterview TLC308: 6901, Caja × 10), so the row had no product and the 1 went out sure.
+  const cv = item({ id: 'tlc', name: 'Chocolate con leche sin azúcar Carlos V 17g', supplier: 'D&D', supplierSku: '6901', purchaseUnit: 'Caja', perPurchaseUnit: 10 });
+  const marg = item({ id: 'kvv', name: 'Margarina con sal La Villita 90g', supplier: 'D&D', supplierSku: '82139', purchaseUnit: 'Pieza', perPurchaseUnit: 1 });
+  const r = (code: string, description: string, q: string) => row({ codes: [{ header: 'Clave', value: code }], description, quantities: [q, '0', q], unit: 'PZA' });
+  it('asks when the number is not a whole number of the printed cases, with no product or a matching caja', () => {
+    for (const mode of ['captura', 'recepcion'] as const) {
+      for (const code of ['07-0199', '6901']) {
+        const p = match(doc(['Cant', 'Cja', 'Pza'], [r(code, 'DULCE CARLOS V SIN AZUCAR 10/17GR (8)', '1')]), [cv, marg], undefined, { mode }).proposals[0];
+        expect(p).toMatchObject({ quantity: 1, quantityOk: false, status: 'review' });
+        expect(p.reasons.join(' ')).toContain('¿1 piezas o 1 caja de 10 (= 10 pz)?');
+      }
+    }
+  });
+  it('keeps a whole number of cases, and a product Masterview counts by the piece', () => {
+    for (const mode of ['captura', 'recepcion'] as const) {
+      // Okko "Almendra 20/75g" 20 Pieza: already pieces.
+      expect(match(doc(['Cant', 'Cja', 'Pza'], [r('07-0199', 'DULCE CARLOS V SIN AZUCAR 10/17GR (8)', '20')]), [cv], undefined, { mode }).proposals[0].quantityOk).toBe(true);
+      // Sigma "MARGARINA 24/90G" PZA 2 = OC 2 Pz, Masterview Pieza × 1.
+      expect(match(doc(['Cant', 'Cja', 'Pza'], [r('82139', 'MARGARINA 24/90G CON SAL LVI', '2')]), [marg], undefined, { mode }).proposals[0].quantityOk).toBe(true);
+      // Count × size is one item.
+      expect(match(doc(['Cant', 'Cja', 'Pza'], [r('82139', 'DANETTE FLAN VAINILLA 200G (2X100G)', '3')]), [marg], undefined, { mode }).proposals[0].quantityOk).toBe(true);
     }
   });
 });

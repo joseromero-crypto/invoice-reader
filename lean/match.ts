@@ -254,9 +254,36 @@ function handwritten(row: TranscribedRow, printed: (number | null)[]): { vals: (
 export function quantity(row: TranscribedRow, cols: string[], item: CatalogItem | null, ignoreHand = false, caseSize?: number | null): { q: number | null; basis: string; ok: boolean; note?: string; packs?: boolean } {
   const printed = cols.map((_, i) => num(row.quantities?.[i]));
   const hand = ignoreHand ? null : handwritten(row, printed);
-  const q = fromColumns(row, cols, hand?.vals ?? printed, item, factorProven(cols, printed, item) || packPrinted(row, item), caseSize ?? null);
+  const vals = hand?.vals ?? printed;
+  let q = fromColumns(row, cols, vals, item, factorProven(cols, printed, item) || packPrinted(row, item), caseSize ?? null);
+  q = describedCountDoubt(row, vals, item, q);
   // A hand-corrected quantity is always read by a person, whatever the conversion says.
   return hand ? { ...q, ok: false, note: q.note ? `${hand.note}; ${q.note}` : hand.note } : q;
+}
+
+// The description prints a count per billed unit ("DULCE CARLOS V SIN AZUCAR 10/17GR", "12x0.500L", "(24u)") and the number
+// taken is the printed one, unconverted: 1 can be 1 bar or 1 display of 10. CH Guadalupe D&D Dec 9: Pza 1, no product (D&D's
+// clave isn't SKU Proveedor), so it went out sure; Masterview's TLC308 is Caja × 10, OC 10, a box of 10 arrived. Without a
+// product nothing can check it. Never sure when the number isn't a whole number of those cases (20 with "20/75g" is already
+// pieces: Okko, La Pasiega) and either there's no product or Masterview's own caja is that same N. With a product that
+// Masterview counts by the piece, the printed number stands (Sigma "MARGARINA 24/90G" PZA 2, 5, 7, 11, 17 = OC Pz on every
+// read; Cremería Americana "Caja 60 pz" 14 = OC 14 Pz). The question carries "(= N pz)" and "caja de N", so mh-recibo settles
+// it against the OC. Count × size ("DANETTE 200G (2X100G)") is one item, never a doubt.
+export function describedCount(row: TranscribedRow): number | null {
+  const own = printedCaseSize(row);
+  if (own) return own;
+  const d = fold(row.description ?? '');
+  const m = d.match(new RegExp(`(?<![\\d.,\\/-])(\\d{1,3})\\s*\\/\\s*\\d+(?:[.,]\\d+)?\\s*${SIZE_UNIT}\\b`)) ?? d.match(/\(\s*(\d+)\s*u\s*\)/);
+  return m && +m[1] > 1 ? +m[1] : null;
+}
+function describedCountDoubt(row: TranscribedRow, vals: (number | null)[], item: CatalogItem | null, q: ReturnType<typeof fromColumns>): ReturnType<typeof fromColumns> {
+  const n = describedCount(row), v = q.q;
+  if (!q.ok || q.packs || v == null || !n || item?.byWeight || /\bkg\b/.test(q.basis)) return q;
+  if (v >= n && Math.abs(v / n - Math.round(v / n)) < 1e-6) return q;
+  if (!vals.some(x => x != null && Math.abs(x - v) < 1e-6)) return q;
+  if (item && !(/caja/i.test(item.purchaseUnit) && item.perPurchaseUnit === n && packOf(item.name)?.n !== n)) return q;
+  const by = item ? `; el catálogo compra por caja de ${n}` : '';
+  return { ...q, ok: false, note: `la factura dice ${n} por unidad: ¿${v} piezas o ${v} caja${v === 1 ? '' : 's'} de ${n} (= ${+(v * n).toFixed(3)} pz)?${by}` };
 }
 
 // The row itself prints CAJAS × factor = PIEZAS, so its factor holds even when a hand correction leaves only cajas.
