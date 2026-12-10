@@ -214,6 +214,32 @@ export async function elegir(sessionId:string,readId:string,sourceRow:number,sku
  return {saved:true,keys};
 }
 
+// A receiver tied invoice rows to products in mh-recibo (a pick, or a code that matched an OC line) on rows the read wasn't
+// sure of: their quantity was worked out with no product, so nothing checked it against Masterview (D&D Carlos V Dec 9,
+// "10/17GR" Pza 1 went out as a sure 1; Masterview TLC308 is Caja × 10, a box of 10 arrived). The read is matched again with
+// those products pinned (MatchOptions.picks) and those rows come back in the record shape: piezas, quantityOk and notes now
+// answer for the picked product. sku/confident stay as the codes say. A SKU Masterview doesn't have in any city gives an unsure
+// quantity. Same session/read checks as photos. Free (saved transcription + current catalog), nothing written.
+export async function recalcular(sessionId:string,readId:string,picks:{sourceRow:number;sku:string}[]){
+ const db=adminClient(),orgId=await actorOrg(db,recepcionActor());
+ const {hub}=await sessionHub(db,orgId,sessionId,Infinity);
+ const d=check(await db.from('documents').select('id,external_ref,receiving_sessions!inner(hub_id)').eq('org_id',orgId).eq('id',readId).maybeSingle()) as any;
+ if(!d||d.receiving_sessions.hub_id!==hub.id||(d.external_ref&&d.external_ref!==sessionId))throw new HttpError(404,'Lectura no encontrada.');
+ const job=check(await db.from('extraction_jobs').select('raw_result').eq('org_id',orgId).eq('document_id',readId).eq('status','complete').maybeSingle()) as any;
+ const t=job?.raw_result?.transcription as Transcription|undefined;if(!t?.rows?.length)throw new HttpError(404,'Lectura no encontrada.');
+ const city=await hubCity(db,hub.id),raw=await catalog(db,city),items=cityItems(raw,city),mappings=await leanMappings(db,orgId,raw);
+ const want=picks.filter(p=>p.sourceRow>=1&&p.sourceRow<=t.rows.length);
+ const pinned=new Map<number,any>(),unknown=new Set<number>();
+ for(const p of want){
+  const sku=p.sku.trim().toUpperCase(),it=items.find(x=>x.sku===sku&&!x.otherCity)??items.find(x=>x.sku===sku);
+  if(it)pinned.set(p.sourceRow-1,it);else unknown.add(p.sourceRow);
+ }
+ const result=match(t,items,mappings,{mode:'recepcion',supplier:await chosenSupplier(db,d.external_ref),picks:pinned});
+ const rows=receptionRows(t,result,items).filter(r=>want.some(p=>p.sourceRow===r.sourceRow));
+ for(const r of rows)if(unknown.has(r.sourceRow)){r.quantityOk=false;r.notes.push('el SKU elegido no está en Masterview: confirma la cantidad');}
+ return {rows};
+}
+
 // «Sin coincidencia» for mh-recibo: the same rows as the Masterview screen's CSV download, read-only.
 export async function sinCoincidencia(){
  const db=adminClient(),orgId=await actorOrg(db,recepcionActor()),report=await unmatchedReport(db,orgId);

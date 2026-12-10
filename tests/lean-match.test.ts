@@ -715,6 +715,34 @@ describe('a count in the description is a question, not a sure number (D&D Carlo
   });
 });
 
+describe('a product picked in mh-recibo checks the quantity (recalcular, Dec 10)', () => {
+  // The same D&D row without "10/17GR": nothing on the paper asks, only the picked product's Caja × 10 can.
+  const cv = item({ id: 'tlc', sku: 'TLC308', name: 'Chocolate con leche sin azúcar Carlos V 17g', supplier: 'D&D', supplierSku: '6901', purchaseUnit: 'Caja', perPurchaseUnit: 10 });
+  const flan = item({ id: 'flan', sku: 'FLN2', name: 'Flan Sigma 100g (2-pack)', supplier: 'D&D', supplierSku: 'F2', purchaseUnit: 'Pieza', perPurchaseUnit: 1 });
+  const t = doc(['Cantidad'], [
+    row({ codes: [{ header: 'Clave', value: '07-0199' }], description: 'DULCE CARLOS V SIN AZUCAR', quantities: ['1'], unit: null }),
+    row({ codes: [{ header: 'Clave', value: '07-0500' }], description: 'FLAN SIGMA 100G', quantities: ['5'], unit: null }),
+  ]);
+  it('without a pick the number stays as printed; with it, Masterview asks and the record says how Retool counts', () => {
+    const plainRead = match(t, [cv, flan], undefined, { mode: 'recepcion' });
+    expect(plainRead.proposals[0]).toMatchObject({ item: null, quantity: null, quantityOk: false });
+    const picked = match(t, [cv, flan], undefined, { mode: 'recepcion', picks: new Map([[0, cv], [1, flan]]) });
+    expect(picked.proposals[0]).toMatchObject({ item: null, confident: false, quantity: 1, quantityOk: false, status: 'review' });
+    expect(picked.proposals[0].reasons.join(' ')).toContain('¿1 piezas o 1 cajas (= 10 pz)? El catálogo compra por caja de 10');
+    const rec = receptionRecord(t, picked, [cv, flan]).rows;
+    expect(rec[0]).toMatchObject({ sku: null, confident: false, piezas: 1, quantityOk: false, retoolUnit: 'pieza' });
+    expect(rec[1]).toMatchObject({ sku: null, confident: false, piezas: 5, packKind: 'pack', packSize: 2, retoolUnit: 'paquete' });
+    // The saved record (no picks) is unchanged.
+    expect(receptionRecord(t, plainRead, [cv, flan]).rows[0]).toMatchObject({ quantityOk: false, retoolUnit: null });
+  });
+  it('the D&D row as printed ("10/17GR", Pza 1) asks with the pick too', () => {
+    const dd = doc(['Cant', 'Cja', 'Pza'], [row({ codes: [{ header: 'Clave', value: '07-0199' }], description: 'DULCE CARLOS V SIN AZUCAR 10/17GR (8)', quantities: ['1', '0', '1'], unit: 'PZA' })]);
+    const p = match(dd, [cv], undefined, { mode: 'recepcion', picks: new Map([[0, cv]]) }).proposals[0];
+    expect(p).toMatchObject({ quantity: 1, quantityOk: false });
+    expect(p.reasons.join(' ')).toContain('(= 10 pz)?; el catálogo compra por caja de 10');
+  });
+});
+
 describe('the supplier the receiver chose in mh-recibo is the supplier (Mr Tofu 7877, CH Guadalupe Dec 10)', () => {
   // Mr Tofu printed its own codes 575 and 434; T2S has them for two La Costeña items, won the code vote and made two
   // Beyond Meat rows "sure" as Elote and Salsa arriera. The receiver had chosen Mr Tofu and the header said MR.TOFU.

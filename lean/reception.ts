@@ -29,7 +29,7 @@ export interface ReceptionRow {
   matchKeys: string[];                                 // printed non-fiscal codes + the confident product's Masterview barcodes and SKU Proveedor, normalized
   // How Retool counts the product (packOf in lean/match.ts, from the Masterview name). piezas is always in Retool units:
   // a "(12-pack)" billed as CAJAS 3 / PIEZAS 36 is piezas 3. One pack is one piece (Jose, Dec 8): loose pieces (pack × N)
-  // are never computed. Null when no product is confident.
+  // are never computed. Null when no product is confident (or, in a recalcular answer, picked).
   packKind: 'pack' | 'contenido' | null;               // pack: N-pack, mh-recibo asks packs vs pieces; contenido: Npz / caja 18pz, no question
   packSize: number | null;                             // N units inside one Retool unit
   retoolUnit: 'paquete' | 'pieza' | 'kg' | null;       // 'paquete' only for packKind 'pack'; 'kg' when Calii Unit is kg
@@ -51,7 +51,8 @@ export function receptionRows(t: Transcription, result: MatchResult, catalog: Ca
     const sure = p.confident && !!p.item;
     const printed = rowCodes(p.row), own = sure ? codesOf(p.item!) : null;
     const matchKeys = [...new Set([...printed.keys, ...printed.barcodes, ...(own?.barcodes ?? []), ...(own?.supplierSku ? [own.supplierSku] : [])])];
-    const pack = sure ? packOf(p.item!.name) : null;
+    // A product a person picked in mh-recibo (MatchOptions.picks) says how Retool counts the row, never that it is sure.
+    const counted = sure ? p.item! : p.quantityItem ?? null, pack = counted ? packOf(counted.name) : null;
     return {
       sourceRow: i + 1,
       photo: p.row.photo ?? null,
@@ -70,7 +71,7 @@ export function receptionRows(t: Transcription, result: MatchResult, catalog: Ca
       matchKeys,
       packKind: pack?.kind ?? null,
       packSize: pack?.n ?? null,
-      retoolUnit: !sure ? null : p.item?.byWeight ? 'kg' : pack?.kind === 'pack' ? 'paquete' : 'pieza',
+      retoolUnit: !counted ? null : counted.byWeight ? 'kg' : pack?.kind === 'pack' ? 'paquete' : 'pieza',
       facturaImprime: (() => {
         if (!pack || p.quantity == null) return null;
         const printed = (p.row.quantities ?? []).map(v => num(v)).filter((v): v is number => v != null);

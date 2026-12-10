@@ -38,6 +38,7 @@ export interface Proposal {
   quantityOk: boolean;   // quantity resolved by the rules, nothing to check
   gap: string | null;    // why Masterview couldn't answer this row by itself; null = exact match. For the report to commercial.
   caseSize?: number;     // pieces per billed caja, proven by the invoice's pieces total (casesProof); the Review screen reuses it
+  quantityItem?: CatalogItem; // the product a person picked for this row (MatchOptions.picks): the quantity was checked against it
 }
 
 export interface MatchResult {
@@ -54,7 +55,11 @@ export interface MatchResult {
 // supplier: the supplier the receiver chose in mh-recibo (rec_events 'abrir' detalle.proveedor, the Masterview name). It is the
 // invoice's supplier, full stop: codes that point to another supplier only add a warning that asks, they never replace it
 // (Dec 10, CH Guadalupe Mr Tofu 7877: T2S had 2 of its 6 codes, won the vote and made two Beyond Meat rows "sure" La Costeña).
-export interface MatchOptions { mode?: 'captura' | 'recepcion'; supplier?: string | null }
+// picks: products a person picked in mh-recibo, by 0-based row. Only the quantity is checked against them (Masterview's caja,
+// packs, kg): identity, confident and the record's sku stay as the codes say, since a pick is one person's choice. Without
+// this a row read with no product kept a quantity nothing had checked (D&D Carlos V Dec 9: "10/17GR" Pza 1, picked as
+// TLC308 Caja × 10, went out as a sure 1).
+export interface MatchOptions { mode?: 'captura' | 'recepcion'; supplier?: string | null; picks?: ReadonlyMap<number, CatalogItem> }
 
 // Confirmed supplier code → Calii id mappings learned from past receipts (key: `${supplier}|${code}`).
 export type Mappings = Map<string, string>;
@@ -749,12 +754,13 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       : found === 'supplierSku' ? 'Clave de otro proveedor en Masterview'
       : away.length ? 'Solo en Masterview de otra ciudad' : 'No está en Masterview';
 
-    const q0 = quantity(row, cols, item, reception, caseSize);
+    const picked = opts.picks?.get(i) ?? null, qItem = picked ?? item, pin = picked ? { quantityItem: picked } : {};
+    const q0 = quantity(row, cols, qItem, reception, caseSize);
     if (!q0.ok) reasons.push(q0.note ?? 'confirmar cantidad');
     // N-pack products always carry the safety note: packs vs pieces is the mistake Retool can't catch (Arca 1 caja
     // of 12 MPK confirmed as 12). In captura it sends the row to review; in recepcion it is a note, and the quantity
     // is unsure only when the invoice can't tell packs from pieces.
-    const pk = q0.ok ? packNote(item, q0.q, !!q0.packs) : null;
+    const pk = q0.ok ? packNote(qItem, q0.q, !!q0.packs) : null;
     if (pk) reasons.push(pk.note);
     // 0 on a row that isn't crossed out is never sure, whatever column it came from: a listed product almost always
     // arrived (D&D Dec 9: "Cant 40 | Cja 2 | Pza 0" read from the loose-pieces column gave 44 rows of 0, all marked sure).
@@ -769,7 +775,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       const hand = row.handQuantities?.some(v => num(v) != null) || num(row.handDelta) != null;
       if (row.mark === 'cross') reasons.unshift('renglón tachado en hoja de recepción: se leyó como impreso');
       else if (row.mark !== 'none' || hand || clean(row.note)) reasons.push('marca a mano en hoja de recepción');
-      return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status: confident && quantityOk ? 'ok' : 'review', reasons, gap, confident, quantityOk, ...proven };
+      return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status: confident && quantityOk ? 'ok' : 'review', reasons, gap, confident, quantityOk, ...proven, ...pin };
     }
     const ticked = marks.unmarked || marks.neutral.has(markKind(row) ?? '');
     if (marks.allCrossed) { status = 'review'; reasons.unshift('todos los renglones vienen tachados: confirma qué llegó'); }
@@ -779,7 +785,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
       if (row.mark === 'other' && !marks.neutral.has(markKind(row) ?? '') && !/^(corregido|marca) a mano/.test(q.note ?? '')) reasons.push(`marca a mano: ${row.note ?? 'no clara'}`);
       status = reasons.length ? 'review' : 'ok';
     }
-    return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status, reasons, gap, confident, quantityOk, ...proven };
+    return { row, item, matchedBy, candidates, quantity: q.q, quantityBasis: q.basis, status, reasons, gap, confident, quantityOk, ...proven, ...pin };
   });
   // FEMSA bills cajas with the pack in the description ("COCA COLA 600 ML 24 PK", CANTIDAD 1) and prints only a pieces
   // total. When Σ cajas × (the description's pack, else the catalog's caja factor) equals that total and the plain sum
@@ -792,7 +798,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     const own = rows.map(r => printedPackSize(r.description));
     if (!own.some(n => n != null && n > 1)) return null;
     const sizes = rows.map((r, i) => {
-      const it = first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
+      const it = first[i].quantityItem ?? first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
       return own[i] ?? (n && n > 0 ? n : 1);
     });
     if (rows.some((r, i) => sizes[i] > 1 && pieceUnit(r.unit))) return null;
@@ -807,7 +813,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
     if (casesProof || cols.length !== 1 || isPieceHeader(cols[0]) || isCaseHeader(cols[0])) return null;
     const printed = rows.map(r => num(r.quantities?.[0]) ?? 0), plain = printed.reduce((a, x) => a + x, 0);
     const asCases = printed.reduce((a, x, i) => {
-      const it = first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
+      const it = first[i].quantityItem ?? first[i].item, n = it && /caja/i.test(it.purchaseUnit) ? it.perPurchaseUnit : null;
       return a + x * (n && n > 1 ? n : 1);
     }, 0);
     if (asCases === plain) return null;
@@ -821,7 +827,7 @@ export function match(t: Transcription, catalog: CatalogItem[], mappings: Mappin
   const proposals = casesProof ? propose(casesProof.sizes) : piecesNear ? propose(null) : first;
   // Free sanity check: printed quantity totals vs the sum of each quantity column.
   const warnings: string[] = [];
-  const shifted = shiftedRows(rows, cols, proposals.map(p => p.item));
+  const shifted = shiftedRows(rows, cols, proposals.map(p => p.quantityItem ?? p.item));
   if (shifted) {
     warnings.push(SHIFT_WARNING);
     for (const [i, note] of shifted) {
