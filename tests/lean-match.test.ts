@@ -662,7 +662,7 @@ describe('a quantity of 0 is never sure (D&D, CH Guadalupe Dec 9)', () => {
   // "Cant 40 | Cja 2 | Pza 0": the Pza column is the loose pieces left over, and reading it gave 44 rows of 0, all marked sure.
   const ac = item({ id: 'activia', name: 'Activia fresa 225g', supplier: 'Danone', supplierSku: '180174', purchaseUnit: 'Pieza', perPurchaseUnit: 1 });
   it('sends a 0 to review in both modes, but not a crossed-out row', () => {
-    const t = doc(['Cant', 'Cja', 'Pza'], [row({ codes: [{ header: 'Clave', value: '180174' }], quantities: ['40', '2', '0'], unit: 'PZA' })]);
+    const t = doc(['PIEZAS'], [row({ codes: [{ header: 'Clave', value: '180174' }], quantities: ['0'], unit: 'PZA' })]);
     for (const mode of ['captura', 'recepcion'] as const) {
       const p = match(t, [ac], undefined, { mode }).proposals[0];
       expect(p).toMatchObject({ quantity: 0, quantityOk: false, status: 'review' });
@@ -670,5 +670,19 @@ describe('a quantity of 0 is never sure (D&D, CH Guadalupe Dec 9)', () => {
     }
     const crossed = match(doc(['PIEZAS'], [row({ codes: [{ header: 'Clave', value: '180174' }], quantities: ['0'], mark: 'cross' })]), [ac]).proposals[0];
     expect(crossed.reasons).not.toContain('la factura dice 0: confirma la cantidad');
+  });
+  it('asks when another count on the row is bigger than the pieces taken, never when pieces is the biggest', () => {
+    const code = [{ header: 'Clave', value: '180174' }];
+    for (const mode of ['captura', 'recepcion'] as const) {
+      // D&D "Cant 42 | Cja 2 | Pza 2": 2 cajas of 20 plus 2 loose; taking Pza would say 2.
+      const p = match(doc(['Cant', 'Cja', 'Pza'], [row({ codes: code, quantities: ['42', '2', '2'], unit: 'PZA' })]), [ac], undefined, { mode }).proposals[0];
+      expect(p).toMatchObject({ quantity: 2, quantityOk: false, status: 'review' });
+      expect(p.reasons).toContain('la factura imprime Pza 2 y Cant 42: confirma la cantidad');
+      // Sold loose (Kit Kat "Cant 3 | Cja 0 | Pza 3") and Peñafiel "CANTIDAD 1 | TOTAL PIEZAS 12" stay sure.
+      for (const [cols, q] of [[['Cant', 'Cja', 'Pza'], ['3', '0', '3']], [['CANTIDAD', 'TOTAL PIEZAS'], ['1', '12']]] as const) {
+        const ok = match(doc([...cols], [row({ codes: code, quantities: [...q] })]), [ac], undefined, { mode }).proposals[0];
+        expect(ok.quantityOk).toBe(true);
+      }
+    }
   });
 });

@@ -395,6 +395,8 @@ function fromColumns(row: TranscribedRow, cols: string[], vals: (number | null)[
     }
     if (ci >= 0 && itemByCase && n && Math.abs(vals[ci]! * n - pz) > 1e-6)
       return { q: pz, basis: `${cols[pi]} ${pz}`, ok: false, note: `${cols[ci]} ${vals[ci]} × ${n} pz/caja = ${vals[ci]! * n}, pero ${cols[pi]} dice ${pz}` };
+    const other = cols.findIndex((h, j) => j !== pi && !kgHeader(h) && vals[j] != null && vals[j]! > pz + 1e-6);
+    if (other >= 0) return { q: pz, basis: `${cols[pi]} ${pz}`, ok: false, note: `la factura imprime ${cols[pi]} ${pz} y ${cols[other]} ${vals[other]}: confirma la cantidad` };
     return { q: pz, basis: ci >= 0 && n && itemByCase ? `${cols[pi]} ${pz} (= ${vals[ci]} cajas × ${n})` : `${cols[pi]} ${pz}`, ok: true };
   }
   const oi = ci >= 0 ? ci : vals.findIndex(v => v != null);
